@@ -22,7 +22,7 @@ export default function Header({
 }) {
     const router = useRouter();
     const { t } = useI18n();
-    const { logout } = useAuth();
+    const { logout, passwordless } = useAuth();
 
     async function handleLogout() {
         await logout();
@@ -62,9 +62,11 @@ export default function Header({
                     {scanning ? t.actions.scanning : t.actions.scan}
                 </Button>
                 {navButton}
-                <Button variant="outline" size="sm" title={t.auth.logout} onClick={handleLogout}>
-                    <LogOut size={14} />
-                </Button>
+                {!passwordless && (
+                    <Button variant="outline" size="sm" title={t.auth.logout} onClick={handleLogout}>
+                        <LogOut size={14} />
+                    </Button>
+                )}
             </div>
         </div>
     );

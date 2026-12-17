@@ -9,7 +9,7 @@ function sendAuthFailure(res, output) {
 
 export function requireAuth(req, res, next) {
     const token = authService.extractBearerToken(req.headers.authorization);
-    const result = authService.verifySessionToken(token);
+    const result = authService.resolveSession(token);
     if (result.error) {
         sendAuthFailure(res, result.error);
         return;

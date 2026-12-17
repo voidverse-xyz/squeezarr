@@ -12,6 +12,7 @@ services:
             - NODE_ENV=production
             - CONFIG_DIR=/config
             - SQUEEZARR_PASSWORD=${SQUEEZARR_PASSWORD:-}
+            - SQUEEZARR_PASSWORDLESS=${SQUEEZARR_PASSWORDLESS:-false}
             - SQUEEZARR_RUNNER_TOKEN=${SQUEEZARR_RUNNER_TOKEN:-}
             # Optional: label this node in the Workers UI (defaults to the container hostname).
             # - NODE_NAME=monitor

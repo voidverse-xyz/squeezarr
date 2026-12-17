@@ -10,7 +10,7 @@ export function login(password, clientKey) {
 }
 
 export function session(token) {
-    const result = authService.verifySessionToken(token);
+    const result = authService.resolveSession(token);
     if (result.error) {
         return getResult(false, result.error);
     }

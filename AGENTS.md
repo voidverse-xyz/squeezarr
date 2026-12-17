@@ -43,8 +43,9 @@ source of truth lives in this root `AGENTS.md`. Use the relevant privacy checks 
 - `npm start` — production without Docker: backend on :3000 serving `/api` + the built UI
 
 Env: `NODE_NAME` (optional) overrides a runner's display name in the Workers UI — set it per
-container in `compose.yaml`; defaults to the OS/container hostname. `SQUEEZARR_PASSWORD` is
-required on the monitor for UI/API login. `SQUEEZARR_RUNNER_TOKEN` is required on the monitor and
+container in `compose.yaml`; defaults to the OS/container hostname. The monitor requires
+`SQUEEZARR_PASSWORD` unless `SQUEEZARR_PASSWORDLESS=true` and the password is unset or blank.
+`SQUEEZARR_RUNNER_TOKEN` is required on the monitor and
 runner-only containers for runner WebSocket auth; keep it distinct from the admin password.
 
 ## Conventions
@@ -74,7 +75,8 @@ runner-only containers for runner WebSocket auth; keep it distinct from the admi
   back as `{ success: false, output: "invalid_<field>" }`. The `/api` router ends with one error
   handler — a safety net that renders an unexpected throw as a 500 envelope. Log through
   `loggingService.log(tag, msg)`, not `console`. `GET /api/health` and `/api/auth/*` are public;
-  all other `/api` routes require a bearer session token from `/api/auth/login`.
+  all other `/api` routes require a bearer session token from `/api/auth/login` unless the monitor
+  runs in passwordless mode. The UI discovers the mode through `/api/auth/session`.
   Services/controllers are imported via the barrels under namespaced `<x>Service` /
   `<x>Controller` aliases. Wrap every async API route handler with `trackRequestHandler` from
   `services/shutdown.js`; shutdown uses that promise boundary to avoid closing Mongo after a client

@@ -1,6 +1,7 @@
 import crypto from "crypto";
 
 export const ADMIN_PASSWORD_ENV = "SQUEEZARR_PASSWORD";
+export const PASSWORDLESS_ENV = "SQUEEZARR_PASSWORDLESS";
 export const RUNNER_TOKEN_ENV = "SQUEEZARR_RUNNER_TOKEN";
 
 export const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -19,7 +20,12 @@ function missingRequired(names, env = process.env) {
     return names.filter((name) => !readEnv(name, env));
 }
 
+function isPasswordless(env = process.env) {
+    return readEnv(PASSWORDLESS_ENV, env) === "true" && !readEnv(ADMIN_PASSWORD_ENV, env);
+}
+
 export function validateMonitorEnv(env = process.env) {
+    if (isPasswordless(env)) return validateRunnerEnv(env);
     return missingRequired([ADMIN_PASSWORD_ENV, RUNNER_TOKEN_ENV], env);
 }
 
@@ -130,6 +136,11 @@ export function extractBearerToken(header) {
         return "";
     }
     return parts[1];
+}
+
+export function resolveSession(token) {
+    if (isPasswordless()) return { value: { passwordless: true } };
+    return verifySessionToken(token);
 }
 
 export function verifySessionToken(token, now = Date.now()) {

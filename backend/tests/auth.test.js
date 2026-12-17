@@ -5,7 +5,7 @@ import * as readiness from "../services/readiness.js";
 import { createApp } from "../app.js";
 
 function restoreEnv(snapshot) {
-    for (const key of [auth.ADMIN_PASSWORD_ENV, auth.RUNNER_TOKEN_ENV]) {
+    for (const key of Object.keys(snapshot)) {
         if (snapshot[key] === undefined) {
             delete process.env[key];
         } else {
@@ -17,6 +17,7 @@ function restoreEnv(snapshot) {
 async function withEnv(values, fn) {
     const snapshot = {
         [auth.ADMIN_PASSWORD_ENV]: process.env[auth.ADMIN_PASSWORD_ENV],
+        [auth.PASSWORDLESS_ENV]: process.env[auth.PASSWORDLESS_ENV],
         [auth.RUNNER_TOKEN_ENV]: process.env[auth.RUNNER_TOKEN_ENV],
     };
     auth.resetAuthState();
@@ -64,6 +65,47 @@ test("auth env validation reports the required monitor and runner secrets", () =
             [],
         );
     }));
+
+test("passwordless access requires an explicit opt-in and still requires a runner token", () => {
+    const env = { [auth.PASSWORDLESS_ENV]: "true" };
+    assert.deepEqual(auth.validateMonitorEnv(env), [auth.RUNNER_TOKEN_ENV]);
+    assert.deepEqual(auth.validateRunnerEnv(env), [auth.RUNNER_TOKEN_ENV]);
+    assert.deepEqual(auth.validateMonitorEnv({ ...env, [auth.RUNNER_TOKEN_ENV]: "runner" }), []);
+    for (const flag of [undefined, "false", "typo"]) {
+        const locked = {
+            [auth.PASSWORDLESS_ENV]: flag,
+            [auth.ADMIN_PASSWORD_ENV]: "",
+            [auth.RUNNER_TOKEN_ENV]: "runner",
+        };
+        assert.deepEqual(auth.validateMonitorEnv(locked), [auth.ADMIN_PASSWORD_ENV]);
+    }
+});
+
+test("passwordless monitors serve fresh browsers and stale sessions without granting runner access", () =>
+    withEnv(
+        { [auth.PASSWORDLESS_ENV]: "true", [auth.ADMIN_PASSWORD_ENV]: undefined, [auth.RUNNER_TOKEN_ENV]: "runner" },
+        () =>
+            withApi(async (baseUrl) => {
+                for (const headers of [{}, { Authorization: "Bearer stale" }]) {
+                    const session = await fetch(`${baseUrl}/api/auth/session`, { headers });
+                    assert.equal(session.status, 200);
+                    assert.deepEqual((await session.json()).data, { passwordless: true });
+                    const response = await fetch(`${baseUrl}/api/runners`, { headers });
+                    assert.equal(response.status, 200);
+                    assert.equal((await response.json()).success, true);
+                }
+                assert.equal(auth.verifyRunnerAuthorization(""), false);
+                assert.equal(auth.verifyRunnerAuthorization("Bearer runner"), true);
+            }),
+    ));
+
+test("an explicit admin password takes precedence over passwordless mode", () =>
+    withEnv({ [auth.PASSWORDLESS_ENV]: "true", [auth.ADMIN_PASSWORD_ENV]: "admin" }, () =>
+        withApi(async (baseUrl) => {
+            assert.equal((await fetch(`${baseUrl}/api/auth/session`)).status, 401);
+            assert.equal((await fetch(`${baseUrl}/api/runners`)).status, 401);
+        }),
+    ));
 
 test("password login returns a signed session token that verifies until expiry", () =>
     withEnv({ [auth.ADMIN_PASSWORD_ENV]: "admin-password" }, () => {

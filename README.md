@@ -73,7 +73,8 @@ across restarts until you requeue them.
 
 | Variable                 | Required on      | Purpose                                                            |
 | ------------------------ | ---------------- | ------------------------------------------------------------------ |
-| `SQUEEZARR_PASSWORD`     | Main             | Admin password for the web UI and API.                             |
+| `SQUEEZARR_PASSWORD`     | Main by default  | Admin password for the web UI and API.                             |
+| `SQUEEZARR_PASSWORDLESS` | Optional on main | Set to `true` and omit the admin password to allow public access.  |
 | `SQUEEZARR_RUNNER_TOKEN` | Main and runners | Authorizes runner WebSocket connections.                           |
 | `HOST_IP`                | Runner only      | Hostname or IP address of the main instance.                       |
 | `MONITOR_PORT`           | Runner only      | Main-instance port when it differs from the default `3000`.        |
@@ -81,6 +82,17 @@ across restarts until you requeue them.
 
 Use different values for `SQUEEZARR_PASSWORD` and `SQUEEZARR_RUNNER_TOKEN`. Runner-only
 instances need the runner token but must not receive the admin password.
+
+### Passwordless access
+
+Anyone who can reach a passwordless monitor has full access to the dashboard and API,
+including settings and media operations. Use this mode only on a trusted network.
+
+To enable it, remove `SQUEEZARR_PASSWORD` from the main service and its environment files.
+Set `SQUEEZARR_PASSWORDLESS: "true"` in the service's Compose `environment` section and
+recreate the container. Keep `SQUEEZARR_RUNNER_TOKEN` set on the monitor and all runners.
+A nonempty admin password always takes precedence. Without either a password or explicit
+passwordless access, the monitor refuses to start.
 
 ### Storage
 

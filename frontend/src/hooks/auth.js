@@ -19,8 +19,7 @@ function obsoleteAuthResult() {
 
 export function useAuthState() {
     const [ready, setReady] = useState(false);
-    const [token, setToken] = useState("");
-    const [expiresAt, setExpiresAt] = useState(null);
+    const [session, setSession] = useState(null);
     const [unavailable, setUnavailable] = useState(false);
     const latestRef = useRef(createLatestRequest());
 
@@ -28,8 +27,7 @@ export function useAuthState() {
         latestRef.current.cancel();
         apiClient.setAuthToken("");
         sessionStorage.removeItem(AUTH_TOKEN_KEY);
-        setToken("");
-        setExpiresAt(null);
+        setSession(null);
         setUnavailable(false);
         setReady(true);
     }, []);
@@ -42,21 +40,18 @@ export function useAuthState() {
     const hydrate = useCallback(async () => {
         const request = latestRef.current.start();
         const storedToken = sessionStorage.getItem(AUTH_TOKEN_KEY);
-        if (!storedToken) {
-            if (request.isLatest()) {
-                setUnavailable(false);
-                setReady(true);
-            }
-            return;
-        }
-
+        // A fresh browser also needs to discover whether the monitor requires a password.
         setReady(false);
         apiClient.setAuthToken(storedToken);
         const result = await authApi.session({ signal: request.signal });
         if (!request.isLatest()) return;
         if (result?.success) {
-            setToken(storedToken);
-            setExpiresAt(getDataFromResult(result, { expiresAt: null }).expiresAt);
+            const data = getDataFromResult(result, null);
+            if (data?.passwordless) {
+                apiClient.setAuthToken("");
+                sessionStorage.removeItem(AUTH_TOKEN_KEY);
+            }
+            setSession(data);
             setUnavailable(false);
         } else if (result?.status === 401) {
             clearSession();
@@ -83,8 +78,7 @@ export function useAuthState() {
         if (result?.success && data?.token) {
             apiClient.setAuthToken(data.token);
             sessionStorage.setItem(AUTH_TOKEN_KEY, data.token);
-            setToken(data.token);
-            setExpiresAt(data.expiresAt ?? null);
+            setSession({ expiresAt: data.expiresAt });
             setUnavailable(false);
             setReady(true);
         }
@@ -100,9 +94,10 @@ export function useAuthState() {
 
     return {
         ready,
-        authenticated: !!token,
+        authenticated: !!session,
+        passwordless: session?.passwordless === true,
         unavailable,
-        expiresAt,
+        expiresAt: session?.expiresAt ?? null,
         login,
         logout,
         retry: hydrate,
