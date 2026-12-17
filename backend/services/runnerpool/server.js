@@ -6,7 +6,7 @@ import * as auth from "../auth.js";
 import * as registry from "./registry.js";
 import * as readiness from "../readiness.js";
 import { notifyIdle } from "./idle.js";
-import { handleMessage } from "./inbound.js";
+import { handleHeartbeat, handleMessage } from "./inbound.js";
 import { requeueLostWork } from "./recovery.js";
 import {
     RUNNER_WS_PATH,
@@ -130,7 +130,13 @@ function eventError(kind) {
 
 function handleConnection(ws) {
     trackedSockets.add(ws);
-    ws.on("message", (data) => serializeSocketEvent(ws, () => handleMessage(ws, data), eventError("message")));
+    ws.on("message", (data) => {
+        // A full decode can outlast the heartbeat deadline. Handle live metrics immediately
+        // while the serialized result handler is checking the files on the monitor.
+        const runner = registry.get(ws.runnerId);
+        if (runner?.ws === ws && runner.assignmentPhase === "settling" && handleHeartbeat(ws, data)) return;
+        serializeSocketEvent(ws, () => handleMessage(ws, data), eventError("message"));
+    });
     ws.on("close", () => {
         const chain = serializeSocketEvent(ws, () => handleClose(ws), eventError("close"));
         void chain.finally(() => {

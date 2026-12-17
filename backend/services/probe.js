@@ -8,7 +8,7 @@ import * as logging from "./logging.js";
 import * as processing from "./processing.js";
 import * as serverConfig from "../utilities/config.js";
 import { matchesPattern } from "./pattern.js";
-import { FFPROBE_TIMEOUT_MS } from "../utilities/constants.js";
+import { FFPROBE_TIMEOUT_MS, VERIFY_MEDIA_TIMEOUT_MS } from "../utilities/constants.js";
 import { COLLECTION, FILE_STATUS, JOB_TYPE } from "shared/domain.js";
 
 export const FFPROBE_TIMEOUT_DIAGNOSTIC = "ffprobe_timeout";
@@ -18,25 +18,94 @@ export const FFPROBE_TIMEOUT_DIAGNOSTIC = "ffprobe_timeout";
 // probe cannot ignore the deadline.
 export function probeMedia(
     filePath,
-    { executable = serverConfig.ffprobePath, timeoutMs = FFPROBE_TIMEOUT_MS, execFileImpl = execFile } = {},
+    {
+        executable = serverConfig.ffprobePath,
+        timeoutMs = FFPROBE_TIMEOUT_MS,
+        execFileImpl = execFile,
+        countFrames = false,
+        signal,
+    } = {},
 ) {
-    const args = ["-v", "quiet", "-print_format", "json", "-show_streams", "-show_format", filePath];
+    const args = [
+        "-v",
+        countFrames ? "error" : "quiet",
+        ...(countFrames ? ["-count_frames"] : []),
+        "-print_format",
+        "json",
+        "-show_streams",
+        "-show_format",
+        filePath,
+    ];
     return new Promise((resolve, reject) => {
-        execFileImpl(executable, args, { timeout: timeoutMs, killSignal: "SIGKILL" }, (error, stdout, stderr) => {
-            if (error) {
-                if (error.killed && error.signal === "SIGKILL") {
-                    const timeoutError = new Error(FFPROBE_TIMEOUT_DIAGNOSTIC);
-                    timeoutError.code = "FFPROBE_TIMEOUT";
-                    timeoutError.cause = error;
-                    reject(timeoutError);
+        execFileImpl(
+            executable,
+            args,
+            { timeout: timeoutMs, killSignal: "SIGKILL", ...(signal ? { signal } : {}) },
+            (error, stdout, stderr) => {
+                if (error) {
+                    if (error.killed && error.signal === "SIGKILL") {
+                        const timeoutError = new Error(FFPROBE_TIMEOUT_DIAGNOSTIC);
+                        timeoutError.code = "FFPROBE_TIMEOUT";
+                        timeoutError.cause = error;
+                        reject(timeoutError);
+                        return;
+                    }
+                    reject(error);
                     return;
                 }
-                reject(error);
-                return;
-            }
-            resolve({ stdout, stderr });
-        });
+                resolve({ stdout, stderr });
+            },
+        );
     });
+}
+
+// Counting decoded frames catches truncated files whose headers still advertise full duration.
+async function decodeMedia(filePath, signal) {
+    signal?.throwIfAborted();
+    const { stdout, stderr } = await probeMedia(filePath, {
+        countFrames: true,
+        timeoutMs: VERIFY_MEDIA_TIMEOUT_MS,
+        signal,
+    });
+    if (stderr.trim()) throw new Error(`Media decode failed: ${stderr.slice(-500)}`);
+    const media = JSON.parse(stdout);
+    const streams = media.streams || [];
+    const video = streams.filter((stream) => stream.codec_type === "video" && stream.disposition?.attached_pic !== 1);
+    const audio = streams.filter((stream) => stream.codec_type === "audio");
+    const subtitles = streams.filter((stream) => stream.codec_type === "subtitle");
+    if (!video.length || [...video, ...audio].some((stream) => !(Number(stream.nb_read_frames) > 0))) {
+        throw new Error("Media has an empty or undecodable stream");
+    }
+    return { video, audio, subtitles, duration: Number(media.format?.duration) };
+}
+
+function frameRate(stream) {
+    const [n, d] = (stream.avg_frame_rate || "").split("/").map(Number);
+    return n > 0 && d > 0 ? n / d : null;
+}
+
+export async function verifyTranscode(sourcePath, outputPath, signal) {
+    const source = await decodeMedia(sourcePath, signal);
+    const output = await decodeMedia(outputPath, signal);
+    if (
+        output.video.length < source.video.length ||
+        output.audio.length < source.audio.length ||
+        output.subtitles.length < source.subtitles.length
+    )
+        throw new Error("Transcode lost media streams");
+    if (
+        source.duration > 0 &&
+        (!(output.duration > 0) || Math.abs(source.duration - output.duration) > Math.max(0.5, source.duration * 0.005))
+    ) {
+        throw new Error("Transcode duration differs from source");
+    }
+    for (const [index, original] of source.video.entries()) {
+        const encoded = output.video[index];
+        const inputRate = frameRate(original);
+        const outputRate = frameRate(encoded);
+        const expected = Number(original.nb_read_frames) * (inputRate && outputRate ? outputRate / inputRate : 1);
+        if (Number(encoded.nb_read_frames) + 1 < expected) throw new Error("Transcode has missing video frames");
+    }
 }
 
 export async function getMatchingSettings(transcodeSettings, filePath) {

@@ -42,7 +42,7 @@ async function reconcileQueuedFiles(transcodeSettings) {
             continue;
         }
 
-        const attempted = new Set((file.transcodeResults || []).map((r) => r.settingId));
+        const attempted = new Set((file.transcodeResults || []).filter((r) => !r.retainedId).map((r) => r.settingId));
         let enqueued = 0;
         for (const setting of matching) {
             if (attempted.has(setting.id) || inFlight.has(transcodeKey(file.fileId, setting.id))) {

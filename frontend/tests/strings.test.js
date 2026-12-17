@@ -24,6 +24,11 @@ test("operational retry states are localized in English and Spanish", () => {
             "replace",
             "stop",
             "requeue",
+            "unverified_transcode",
+            "source_unavailable",
+            "source_changed",
+            "output_changed",
+            "replacement_recovery_pending",
             "default",
         ]) {
             assert.ok(strings.dashboard.actionErrors[action]);
@@ -39,6 +44,7 @@ test("operational retry states are localized in English and Spanish", () => {
         ]) {
             assert.ok(strings.settings[key]);
         }
+        assert.match(strings.files.previousOutput("H.265"), /H\.265/);
         assert.ok(strings.auth.unavailable);
         assert.ok(strings.actions.retry);
         assert.ok(strings.actions.refresh);

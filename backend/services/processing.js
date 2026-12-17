@@ -1,4 +1,6 @@
 import { stat, unlink, rename } from "fs/promises";
+import { randomUUID } from "node:crypto";
+import { buildBackupPath, installReplacement, reconcileReplacement, requireIdentity } from "./ffmpeg/shared.js";
 import * as db from "../database/index.js";
 import * as jobService from "./job.js";
 import * as logging from "./logging.js";
@@ -185,7 +187,9 @@ export async function cancel(fileId, jobId = null) {
 }
 
 export function terminalOwnerCanRelease(file, job) {
-    const hasResult = (file?.transcodeResults || []).some((result) => result.settingId === file?.activeSettingId);
+    const hasResult = (file?.transcodeResults || []).some(
+        (result) => !result.retainedId && result.settingId === file?.activeSettingId,
+    );
     const adjacentSettled = !file?.adjacentJournal || file.adjacentJournal.phase === "cleaned";
     const overwriteSettled = !file?.overwriteJournal || file.overwriteJournal.phase === "cleaned";
     return Boolean(
@@ -201,7 +205,8 @@ export function terminalOwnerCanRelease(file, job) {
 
 export function failedOwnerCanRelease(file, job, { preserveOutputPath = false } = {}) {
     const failedResult = (file?.transcodeResults || []).some(
-        (result) => result.settingId === file?.activeSettingId && result.status === RESULT_STATUS.failed,
+        (result) =>
+            !result.retainedId && result.settingId === file?.activeSettingId && result.status === RESULT_STATUS.failed,
     );
     const journalSettled =
         !file?.adjacentJournal && !file?.overwriteJournal && !file?.currentOutputPath && !file?.reservedOutputPath;
@@ -434,6 +439,22 @@ export function recoveredOwnerNeedsRelease(file, journal) {
     return file?.activeJobId === journal?.jobId;
 }
 
+export async function clearAdjacentJournal(fileId, journal) {
+    // Removing the scratch link changes ctime. Save the final identity with the cleanup.
+    const outputIdentity = journal.outputIdentity
+        ? await requireIdentity(journal.finalPath, journal.outputIdentity, "output_changed", true)
+        : null;
+    await db.update(COLLECTION.files, fileId, (file) => ({
+        ...file,
+        adjacentJournal: null,
+        currentOutputPath: null,
+        reservedOutputPath: null,
+        transcodeResults: file.transcodeResults.map((result) =>
+            result.outputPath === journal.finalPath ? { ...result, outputIdentity } : result,
+        ),
+    }));
+}
+
 async function rollForwardAdjacent(file, journal) {
     const outputStat = await stat(journal.finalPath);
     await upsertTranscodeResult(file.fileId, {
@@ -441,6 +462,8 @@ async function rollForwardAdjacent(file, journal) {
         settingName: journal.settingName,
         inputPath: journal.inputPath,
         inputSize: journal.inputSize,
+        sourceIdentity: journal.sourceIdentity,
+        outputIdentity: journal.outputIdentity,
         outputPath: journal.finalPath,
         outputSize: journal.outputSize ?? outputStat.size,
         outputMode: journal.outputMode,
@@ -476,11 +499,7 @@ async function rollForwardAdjacent(file, journal) {
 
     // Clear only after scratch cleanup. A crash before this patch leaves an idempotently retryable
     // cleaned journal; a previously released owner needs no second release-gate success.
-    await db.patch(COLLECTION.files, file.fileId, {
-        adjacentJournal: null,
-        currentOutputPath: null,
-        reservedOutputPath: null,
-    });
+    await clearAdjacentJournal(file.fileId, journal);
     const current = await db.get(COLLECTION.files, file.fileId);
     if (recoveredOwnerNeedsRelease(current, journal) && !(await releaseTerminalOwner(file.fileId, journal.jobId))) {
         throw new Error("Recovered adjacent terminal ownership was not durable before release");
@@ -531,19 +550,90 @@ export async function recoverAdjacentJournals() {
     }
 }
 
-export async function reconcileOverwriteFilesystem(
-    journal,
-    action,
-    operations = { pathExists, rename, removeIfPresent },
-) {
-    if (action === "roll-back") {
-        if (await operations.pathExists(journal.backupPath)) {
-            await operations.rename(journal.backupPath, journal.sourcePath);
+export async function reconcileOverwriteFilesystem(journal, action, { keepTemp = false } = {}) {
+    if (journal.outputIdentity) {
+        await reconcileReplacement(journal, action);
+        if (action === "roll-back" && !journal.manual && !keepTemp) {
+            await removeIfPresent(journal.tempPath);
         }
-        await operations.removeIfPresent(journal.tempPath);
         return;
     }
-    await operations.removeIfPresent(journal.backupPath);
+    // Older journals moved the output instead of keeping a link through commit.
+    if (action === "roll-back") {
+        if (journal.phase !== "prepared" && (await pathExists(journal.backupPath))) {
+            await rename(journal.backupPath, journal.sourcePath);
+        }
+        await removeIfPresent(journal.tempPath);
+        return;
+    }
+    await removeIfPresent(journal.backupPath);
+}
+
+// Called under the controller's file section. Manual replacement has no queue job. The
+// result and commit marker are written together so recovery only has filesystem work left.
+export async function replaceManually(file, result) {
+    const { fileId } = file;
+    const journal = {
+        manual: true,
+        phase: "replacing",
+        sourcePath: file.path,
+        tempPath: result.outputPath,
+        backupPath: buildBackupPath(file, randomUUID()),
+        sourceIdentity: result.sourceIdentity,
+        outputIdentity: result.outputIdentity,
+    };
+    try {
+        await requireIdentity(file.path, journal.sourceIdentity, "source_changed");
+        await requireIdentity(result.outputPath, journal.outputIdentity, "output_changed");
+        await db.patch(COLLECTION.files, fileId, { overwriteJournal: journal });
+        await installReplacement(journal);
+        await db.update(COLLECTION.files, fileId, (current) => ({
+            ...current,
+            status: FILE_STATUS.replaced,
+            replaced: true,
+            replacedAt: new Date().toISOString(),
+            size: journal.outputIdentity.size,
+            overwriteJournal: { ...journal, phase: "committed" },
+            transcodeResults: current.transcodeResults.map((r) =>
+                r.outputPath === journal.tempPath ? { ...r, outputPath: null, status: RESULT_STATUS.replaced } : r,
+            ),
+        }));
+        await recoverManualReplacement(fileId, { ...journal, phase: "committed" });
+        return null;
+    } catch (error) {
+        logging.error("replace", error.message);
+        try {
+            const current = await db.get(COLLECTION.files, fileId);
+            const pending = current?.overwriteJournal;
+            if (pending?.backupPath === journal.backupPath) {
+                await recoverManualReplacement(fileId, pending);
+                if (pending.phase === "committed") return null;
+            }
+        } catch (recoveryError) {
+            logging.error("replace", recoveryError.message);
+            return "replacement_recovery_pending";
+        }
+        return ["source_changed", "output_changed"].includes(error.code) ? error.code : "replace_failed";
+    }
+}
+
+async function recoverManualReplacement(fileId, journal) {
+    const restored = await reconcileReplacement(journal, overwriteRecoveryAction(journal));
+    if (restored) {
+        // A rollback changes the link timestamps. Refresh only the exact pair we restored.
+        const source = await requireIdentity(journal.sourcePath, journal.sourceIdentity, "source_changed", true);
+        const output = await requireIdentity(journal.tempPath, journal.outputIdentity, "output_changed", true);
+        await db.update(COLLECTION.files, fileId, (current) => ({
+            ...current,
+            overwriteJournal: null,
+            currentOutputPath: null,
+            transcodeResults: current.transcodeResults.map((r) =>
+                r.outputPath === journal.tempPath ? { ...r, sourceIdentity: source, outputIdentity: output } : r,
+            ),
+        }));
+        return;
+    }
+    await db.patch(COLLECTION.files, fileId, { overwriteJournal: null, currentOutputPath: null });
 }
 
 async function rollBackOverwrite(file, journal) {
@@ -605,6 +695,10 @@ export async function recoverOverwriteJournal(file) {
     if (!journal) {
         return false;
     }
+    if (journal.manual) {
+        await recoverManualReplacement(file.fileId, journal);
+        return true;
+    }
     if (isFailureFinalizing(file, journal)) {
         await recoverFailureFinalization(file, journal, "overwrite");
         return true;
@@ -613,8 +707,7 @@ export async function recoverOverwriteJournal(file) {
     if (overwriteRecoveryAction(journal) === "roll-forward") {
         await rollForwardOverwrite(file, journal);
     } else {
-        // prepared/replacing are uncommitted. If source movement started, the retained backup is
-        // authoritative and rename atomically restores it over any uncommitted replacement.
+        // A prepared or replacing journal still owns the original until the commit is durable.
         await rollBackOverwrite(file, journal);
     }
     return true;
@@ -634,6 +727,13 @@ export async function recoverOverwriteJournals() {
         } catch (error) {
             // Keep journal/path ownership intact. Forgetting it would let the scanner ingest a
             // surviving temporary/backup output as a source.
+            if (file.overwriteJournal.manual) {
+                await db.patch(COLLECTION.files, file.fileId, {
+                    errorMessage: `Manual replacement recovery failed: ${error.message}`,
+                });
+                logging.error("recover", `manual replacement ${file.fileId}: ${error.message}`);
+                continue;
+            }
             const backupSurvives = await pathExists(file.overwriteJournal.backupPath).catch(() => false);
             await db.patch(COLLECTION.files, file.fileId, {
                 status:
@@ -703,6 +803,17 @@ export async function recoverStuckFiles() {
         } catch (error) {
             cleaned = false;
             await db.patch(COLLECTION.files, file.fileId, { errorMessage: `Output cleanup failed: ${error.message}` });
+        }
+        if (!file.activeJobId && file.status === FILE_STATUS.stopped) {
+            if (cleaned && (file.currentOutputPath || file.reservedOutputPath || file.cancelled)) {
+                await db.patch(COLLECTION.files, file.fileId, {
+                    currentOutputPath: null,
+                    reservedOutputPath: null,
+                    cancelled: false,
+                    processingStartedAt: null,
+                });
+            }
+            continue;
         }
         if (!file.activeJobId) {
             // Defense in depth for legacy/crash residue from a release-before-finalization window.

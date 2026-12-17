@@ -167,6 +167,12 @@ export const locales = {
             actionErrors: {
                 output_extension_mismatch:
                     "The output extension differs from the original. Use an output with the same extension to replace it.",
+                source_unavailable: "The source is missing or unreadable. Previous outputs were kept.",
+                unverified_transcode:
+                    "This output predates source verification. Requeue the file to create a verified copy.",
+                source_changed: "The source has changed or is unavailable. Replacement was stopped.",
+                output_changed: "The output has changed since verification. Replacement was stopped.",
+                replacement_recovery_pending: "Replacement needs recovery. Check the server log before restarting.",
                 invalid_transcode_output: "The output is empty or is not valid video. The original was kept.",
                 scan: "Couldn't start the scan.",
                 processing: "Couldn't update processing.",
@@ -195,7 +201,8 @@ export const locales = {
             colActions: "Actions",
 
             stopTitle: "Stop",
-            requeueTitle: "Requeue",
+            requeueTitle: "Requeue and keep existing outputs",
+            previousOutput: (name) => `${name} (previous output)`,
             deleteTitle: "Delete file",
             replaceTitle: (settingName) => `Replace original with ${settingName} output`,
             deleteOutputTitle: "Delete output file",
@@ -503,6 +510,14 @@ export const locales = {
             actionErrors: {
                 output_extension_mismatch:
                     "La extensión de salida difiere de la original. Use una salida con la misma extensión para reemplazarla.",
+                source_unavailable:
+                    "El original no está disponible o no se puede leer. Se conservaron las salidas anteriores.",
+                unverified_transcode:
+                    "Esta salida es anterior a la verificación del original. Vuelva a encolar el archivo para crear una copia verificada.",
+                source_changed: "El original cambió o no está disponible. Se detuvo el reemplazo.",
+                output_changed: "La salida cambió después de la verificación. Se detuvo el reemplazo.",
+                replacement_recovery_pending:
+                    "El reemplazo requiere recuperación. Revise el registro del servidor antes de reiniciar.",
                 invalid_transcode_output: "La salida está vacía o no es un video válido. Se conservó el original.",
                 scan: "No se pudo iniciar el escaneo.",
                 processing: "No se pudo actualizar el procesamiento.",
@@ -531,7 +546,8 @@ export const locales = {
             colActions: "Acciones",
 
             stopTitle: "Detener",
-            requeueTitle: "Reencolar",
+            requeueTitle: "Reencolar y conservar las salidas existentes",
+            previousOutput: (name) => `${name} (salida anterior)`,
             deleteTitle: "Eliminar archivo",
             replaceTitle: (settingName) => `Reemplazar original con la salida de ${settingName}`,
             deleteOutputTitle: "Eliminar archivo de salida",

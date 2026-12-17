@@ -13,6 +13,7 @@ export function buildResult({ file, setting, settingId }, overrides) {
         settingName: setting.name,
         inputPath: file.path,
         inputSize: file.size,
+        sourceIdentity: file.adjacentJournal?.sourceIdentity ?? file.overwriteJournal?.sourceIdentity,
         outputMode: setting.outputMode,
         completedAt: Date.now(),
         ...overrides,
@@ -23,7 +24,7 @@ export function buildResult({ file, setting, settingId }, overrides) {
 // new one, so a re-run overwrites its previous result rather than stacking duplicates.
 export function mergeTranscodeResult(file, result) {
     const results = file?.transcodeResults || [];
-    const existingIndex = results.findIndex((item) => item.settingId === result.settingId);
+    const existingIndex = results.findIndex((item) => !item.retainedId && item.settingId === result.settingId);
     const updatedResults =
         existingIndex >= 0
             ? results.map((item, index) => (index === existingIndex ? result : item))
@@ -51,7 +52,7 @@ export function deriveAggregateStatus(file, activeJobs = []) {
         return FILE_STATUS.queued;
     }
 
-    const results = file.transcodeResults || [];
+    const results = (file.transcodeResults || []).filter((result) => !result.retainedId);
     if (file.replaced || results.some((result) => result.status === RESULT_STATUS.replaced)) {
         return FILE_STATUS.replaced;
     }

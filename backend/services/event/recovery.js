@@ -36,6 +36,7 @@ async function jobCompletedBeforeCrash(runningJob) {
     }
     return (file.transcodeResults || []).some(
         (result) =>
+            !result.retainedId &&
             result.settingId === runningJob.payload?.settingId &&
             [RESULT_STATUS.done, RESULT_STATUS.replaced].includes(result.status),
     );

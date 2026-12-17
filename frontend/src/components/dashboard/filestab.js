@@ -41,17 +41,17 @@ function FileActions({ file, fileName, outputResults, busy, act, setConfirm, t }
                 .filter((r) => r.status === RESULT_STATUS.done)
                 .map((r) => (
                     <button
-                        key={r.settingId}
+                        key={r.retainedId ?? r.settingId}
                         onClick={() =>
                             setConfirm({
                                 type: "replace",
                                 fileId: file.fileId,
-                                settingId: r.settingId,
+                                settingId: r.retainedId ?? r.settingId,
                                 title: t.files.replaceConfirmTitle,
-                                message: t.files.replaceConfirmMsg(fileName, r.settingName),
+                                message: t.files.replaceConfirmMsg(fileName, r.outputPath.split("/").pop()),
                             })
                         }
-                        title={t.files.replaceTitle(r.settingName)}
+                        title={t.files.replaceTitle(r.outputPath.split("/").pop())}
                         className="p-1 text-green-400 hover:text-green-300"
                     >
                         <CheckCircle size={13} />
@@ -112,14 +112,16 @@ function ResultDetail({ result, fileId, setConfirm, t }) {
     return (
         <div className="mt-2 pt-2 border-t border-border/50">
             <div className="flex items-center justify-between mb-1">
-                <div className="text-[11px] font-medium">{result.settingName}</div>
+                <div className="text-[11px] font-medium">
+                    {result.retainedId ? t.files.previousOutput(result.settingName) : result.settingName}
+                </div>
                 {result.outputPath && (
                     <button
                         onClick={() =>
                             setConfirm({
                                 type: "deleteOutput",
                                 fileId,
-                                settingId: result.settingId,
+                                settingId: result.retainedId ?? result.settingId,
                                 title: t.files.deleteOutputConfirmTitle,
                                 message: t.files.deleteOutputConfirmMsg(result.outputPath.split("/").pop()),
                             })
@@ -166,6 +168,7 @@ function sizeInfo(file) {
     }
     const result = (file.transcodeResults || []).find(
         (r) =>
+            !r.retainedId &&
             [RESULT_STATUS.done, RESULT_STATUS.replaced, RESULT_STATUS.rejected].includes(r.status) &&
             r.outputSize != null,
     );
@@ -281,7 +284,7 @@ function FileDetailRow({ file, setConfirm, t }) {
                 />
                 {(file.transcodeResults || []).map((result, idx) => (
                     <ResultDetail
-                        key={result.settingId ?? idx}
+                        key={result.retainedId ?? result.settingId ?? idx}
                         result={result}
                         fileId={file.fileId}
                         setConfirm={setConfirm}

@@ -2,17 +2,23 @@
 // job owner and prepared output path; jobId is the task generation.
 import { constants } from "fs";
 import path from "path";
-import { access, lstat, stat, unlink, rename, link } from "fs/promises";
+import { access, lstat, unlink, link } from "fs/promises";
 import * as db from "../../database/index.js";
 import * as settings from "../settings.js";
 import * as jobService from "../job.js";
 import * as processing from "../processing.js";
 import * as logging from "../logging.js";
 import { runFilters } from "../filters.js";
-import { probeMedia } from "../probe.js";
-import { resolveSetting } from "./shared.js";
+import { probeMedia, verifyTranscode } from "../probe.js";
+import { installReplacement, mediaIdentity, requireIdentity, resolveSetting } from "./shared.js";
 import { buildResult, mergeTranscodeResult, upsertTranscodeResult } from "./results.js";
 import { COLLECTION, FILE_STATUS, RESULT_STATUS, OUTPUT_MODE } from "shared/domain.js";
+
+const verifications = new Map();
+
+export function cancelVerification(jobId) {
+    verifications.get(jobId)?.abort();
+}
 
 async function removeOwnedOutput(outputPath) {
     if (!outputPath) {
@@ -89,7 +95,7 @@ async function finishStopped(file, job) {
     await processing.release(file.fileId, job.jobId, { preserveOutputPath: !cleaned });
 }
 
-async function finishFailure(ctx, message) {
+async function finishFailure(ctx, message, preserveOutput = false) {
     const { file, setting, settingId, job, outputPath } = ctx;
     const current = await processing.getOwnedFile(file.fileId, job.jobId, settingId);
     if (!current) {
@@ -120,7 +126,7 @@ async function finishFailure(ctx, message) {
     let cleaned = true;
     let cleanupError = null;
     try {
-        await removeOwnedOutput(outputPath);
+        if (!preserveOutput) await removeOwnedOutput(outputPath);
     } catch (error) {
         cleaned = false;
         cleanupError = error;
@@ -133,7 +139,12 @@ async function finishFailure(ctx, message) {
     };
     const failedResult = buildResult(
         { file, setting: resultSetting, settingId },
-        { outputPath: null, outputSize: 0, status: RESULT_STATUS.failed, error: message },
+        {
+            outputPath: preserveOutput ? outputPath : null,
+            outputSize: preserveOutput ? ctx.outputIdentity.size : 0,
+            status: RESULT_STATUS.failed,
+            error: message,
+        },
     );
     let persisted = false;
     await processing.updateFileLifecycle(file.fileId, (owned) => {
@@ -185,7 +196,13 @@ async function finishAdjacentOutput(ctx, resultStatus, rejectedBy = null) {
         throw new Error("Adjacent output journal does not match the active task");
     }
 
-    const promotingJournal = { ...journal, phase: "promoting", resultStatus, rejectedBy };
+    const promotingJournal = {
+        ...journal,
+        phase: "promoting",
+        resultStatus,
+        rejectedBy,
+        outputIdentity: ctx.outputIdentity,
+    };
     const claimedCommit = await processing.transitionOwner(
         file.fileId,
         job.jobId,
@@ -202,7 +219,10 @@ async function finishAdjacentOutput(ctx, resultStatus, rejectedBy = null) {
 
     // Hard-link promotion is same-filesystem and fails with EEXIST rather than replacing an
     // unrelated late collision. The scratch link is removed only after durable result state.
+    await requireIdentity(file.path, journal.sourceIdentity, "source_changed");
+    await requireIdentity(outputPath, ctx.outputIdentity, "output_changed");
     const outputStat = await promoteAdjacentScratch(outputPath, finalOutputPath);
+    await requireIdentity(finalOutputPath, ctx.outputIdentity, "output_changed", true);
     const completedAt = Date.now();
     const committedJournal = {
         ...promotingJournal,
@@ -214,7 +234,14 @@ async function finishAdjacentOutput(ctx, resultStatus, rejectedBy = null) {
 
     const result = buildResult(
         { file, setting, settingId },
-        { outputPath: finalOutputPath, outputSize: outputStat.size, status: resultStatus, rejectedBy, completedAt },
+        {
+            outputPath: finalOutputPath,
+            outputSize: outputStat.size,
+            outputIdentity: ctx.outputIdentity,
+            status: resultStatus,
+            rejectedBy,
+            completedAt,
+        },
     );
 
     await upsertTranscodeResult(file.fileId, result);
@@ -227,11 +254,7 @@ async function finishAdjacentOutput(ctx, resultStatus, rejectedBy = null) {
     let cleanupFailed = false;
     try {
         await removeOwnedOutput(outputPath);
-        await db.patch(COLLECTION.files, file.fileId, {
-            adjacentJournal: null,
-            currentOutputPath: null,
-            reservedOutputPath: null,
-        });
+        await processing.clearAdjacentJournal(file.fileId, committedJournal);
     } catch (error) {
         cleanupFailed = true;
         await db.patch(COLLECTION.files, file.fileId, {
@@ -302,7 +325,7 @@ async function finishOverwriteSuccess(ctx) {
         throw new Error("Overwrite journal does not match the active task");
     }
 
-    const replacingJournal = { ...journal, phase: "replacing" };
+    const replacingJournal = { ...journal, phase: "replacing", outputIdentity: ctx.outputIdentity };
     const claimedCommit = await processing.transitionOwner(
         file.fileId,
         job.jobId,
@@ -317,15 +340,8 @@ async function finishOverwriteSuccess(ctx) {
         return null;
     }
 
-    await rename(file.path, journal.backupPath);
-    try {
-        await rename(outputPath, file.path);
-    } catch (error) {
-        await rename(journal.backupPath, file.path).catch(() => {});
-        throw error;
-    }
-
-    const outputStat = await stat(file.path);
+    await installReplacement(replacingJournal);
+    const outputStat = ctx.outputIdentity;
     const completedAt = Date.now();
     const committedJournal = {
         ...replacingJournal,
@@ -362,7 +378,7 @@ async function finishOverwriteSuccess(ctx) {
     // A failed backup cleanup is not allowed to erase its ownership journal. Startup recovery
     // retries it while preserving the already-durable replacement result.
     try {
-        await removeOwnedOutput(journal.backupPath);
+        await processing.reconcileOverwriteFilesystem(committedJournal, "roll-forward");
         if (!(await processing.releaseTerminalOwner(file.fileId, job.jobId))) {
             throw new Error("Overwrite terminal ownership was not durable before release");
         }
@@ -383,6 +399,17 @@ async function finishOverwriteSuccess(ctx) {
 async function recoverFinalizationError(ctx, error) {
     const current = await db.get(COLLECTION.files, ctx.file.fileId);
     if (!processing.isOwner(current, ctx.job.jobId, ctx.settingId)) {
+        return;
+    }
+    if (error.code === "source_changed" && ctx.outputIdentity) {
+        if (current.overwriteJournal?.phase === "replacing") {
+            await processing.reconcileOverwriteFilesystem(current.overwriteJournal, "roll-back", { keepTemp: true });
+        }
+        await finishFailure(
+            { ...ctx, file: current },
+            "Source changed during transcoding. Both files were kept.",
+            true,
+        );
         return;
     }
     if (current.adjacentJournal) {
@@ -484,6 +511,9 @@ export async function finalizeTranscode(job, result) {
             throw new Error("Overwrite output extension differs from the original");
         }
         await validateOutput(ctx.outputPath);
+        ctx.outputIdentity = await mediaIdentity(ctx.outputPath);
+        const journal = file.overwriteJournal || file.adjacentJournal;
+        await requireIdentity(file.path, journal?.sourceIdentity, "source_changed");
         const beforeFilters = await processing.getOwnedFile(fileId, job.jobId, settingId);
         if (!beforeFilters || beforeFilters.cancelled || beforeFilters.status === FILE_STATUS.stopped) {
             if (beforeFilters) {
@@ -492,7 +522,17 @@ export async function finalizeTranscode(job, result) {
             return { stopped: true };
         }
 
-        const rejectedBy = await runFilters(setting.filters || [], file.path, ctx.outputPath);
+        let rejectedBy;
+        const verification = new AbortController();
+        verifications.set(job.jobId, verification);
+        try {
+            rejectedBy = await runFilters(setting.filters || [], file.path, ctx.outputPath);
+            if (!rejectedBy) await verifyTranscode(file.path, ctx.outputPath, verification.signal);
+        } finally {
+            verifications.delete(job.jobId);
+            await requireIdentity(file.path, journal.sourceIdentity, "source_changed");
+        }
+        await requireIdentity(ctx.outputPath, ctx.outputIdentity, "output_changed");
         // Overwrite success claims committing together with its replacing journal. Every other
         // terminal path claims it here so stop either wins before this point or is rejected late.
         const committing =

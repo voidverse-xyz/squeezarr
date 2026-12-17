@@ -45,6 +45,24 @@ Settings — general options and the rule-driven transcode profiles:
 
 ![Settings](assets/screenshots/settings.png)
 
+## Media protection
+
+Before accepting an encode, the monitor uses FFprobe to decode and count frames in both files.
+It checks duration, video frame coverage and audio, video and subtitle stream counts. This adds
+CPU and disk reads on the monitor. Profiles that intentionally remove tracks can fail verification.
+The checks can detect incomplete media but cannot guarantee visual quality.
+
+Replacement requires a verified output and the same source file used for the encode. The monitor
+compares device, inode, size and high-resolution timestamps. A remount or metadata change can
+require a fresh encode. Outputs created before these checks remain on disk and require a fresh
+encode before replacement. The media filesystem must support hard links. Squeezarr keeps a
+temporary backup during replacement and reconciles interrupted replacements at startup.
+Keep independent backups of irreplaceable media.
+
+Requeue keeps earlier outputs. A retry uses a numbered filename if an earlier output occupies
+the requested name. Use the file details to remove unwanted copies. Stopped files stay stopped
+across restarts until you requeue them.
+
 ## Requirements
 
 - **Docker** or **Podman** — the image bundles everything it needs (Node, `ffmpeg`, and the

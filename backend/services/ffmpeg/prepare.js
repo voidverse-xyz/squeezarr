@@ -8,7 +8,7 @@ import * as settings from "../settings.js";
 import * as logging from "../logging.js";
 import * as processing from "../processing.js";
 import * as serverConfig from "../../utilities/config.js";
-import { resolveSetting } from "./shared.js";
+import { buildBackupPath, mediaIdentity, resolveSetting } from "./shared.js";
 import { buildResult, mergeTranscodeResult } from "./results.js";
 import { COLLECTION, FILE_STATUS, OUTPUT_MODE, RESULT_STATUS } from "shared/domain.js";
 
@@ -52,11 +52,7 @@ export function buildOutputPath(file, setting, jobId, taskGenerationId = jobId) 
     return path.join(path.dirname(file.path), `.${baseName}.transcodetmp.${jobId}.${taskGenerationId}${outputExt}`);
 }
 
-export function buildBackupPath(file, jobId) {
-    const inputExt = path.extname(file.path);
-    const baseName = path.basename(file.path, inputExt);
-    return path.join(path.dirname(file.path), `.${baseName}.transcodebak.${jobId}${inputExt}`);
-}
+export { buildBackupPath } from "./shared.js";
 
 function pathOwner(files, outputPath) {
     for (const candidate of files) {
@@ -162,7 +158,7 @@ export async function prepareTranscode(job) {
     if (!file) {
         return null;
     }
-    if (file.activeJobId && file.activeJobId !== job.jobId) {
+    if ((file.activeJobId && file.activeJobId !== job.jobId) || file.overwriteJournal || file.adjacentJournal) {
         return { deferred: true, fileId };
     }
 
@@ -179,7 +175,14 @@ export async function prepareTranscode(job) {
 
     const taskGenerationId = crypto.randomUUID();
     const outputPath = buildOutputPath(file, setting, job.jobId, taskGenerationId);
-    const finalOutputPath = buildFinalOutputPath(file, setting);
+    let finalOutputPath = buildFinalOutputPath(file, setting);
+    if (setting.outputMode === OUTPUT_MODE.adjacent) {
+        const retained = new Set((file.transcodeResults || []).filter((r) => r.retainedId).map((r) => r.outputPath));
+        const { dir, name, ext } = path.parse(finalOutputPath);
+        for (let copy = 2; retained.has(finalOutputPath); copy++) {
+            finalOutputPath = path.join(dir, `${name}.${copy}${ext}`);
+        }
+    }
     if (finalOutputPath === file.path && setting.outputMode !== OUTPUT_MODE.overwrite) {
         const message = `Output path resolves to the input path — give "${setting.name}" a prefix, suffix, or different output extension`;
         await recordPreparationFailure(file, setting, settingId, message);
@@ -199,6 +202,13 @@ export async function prepareTranscode(job) {
         throw new Error(message);
     }
 
+    let sourceIdentity;
+    try {
+        sourceIdentity = await mediaIdentity(file.path);
+    } catch (error) {
+        await recordPreparationFailure(file, setting, settingId, error.message);
+        throw error;
+    }
     const now = Date.now();
     const isOverwrite = setting.outputMode === OUTPUT_MODE.overwrite;
     const journal = isOverwrite
@@ -206,7 +216,8 @@ export async function prepareTranscode(job) {
               jobId: job.jobId,
               settingId,
               settingName: setting.name,
-              inputSize: file.size,
+              inputSize: sourceIdentity.size,
+              sourceIdentity,
               sourcePath: file.path,
               tempPath: outputPath,
               backupPath: buildBackupPath(file, `${job.jobId}.${taskGenerationId}`),
@@ -219,7 +230,8 @@ export async function prepareTranscode(job) {
               jobId: job.jobId,
               settingId,
               settingName: setting.name,
-              inputSize: file.size,
+              inputSize: sourceIdentity.size,
+              sourceIdentity,
               inputPath: file.path,
               scratchPath: outputPath,
               finalPath: finalOutputPath,
@@ -230,13 +242,20 @@ export async function prepareTranscode(job) {
 
     let claimed = false;
     await processing.updateFileLifecycle(fileId, (current) => {
-        if (!current || current.activeJobId || TERMINAL_STATUSES.includes(current.status)) {
+        if (
+            !current ||
+            current.activeJobId ||
+            current.overwriteJournal ||
+            current.adjacentJournal ||
+            TERMINAL_STATUSES.includes(current.status)
+        ) {
             return current;
         }
         claimed = true;
         return {
             ...current,
             status: FILE_STATUS.processing,
+            size: sourceIdentity.size,
             errorMessage: null,
             cancelled: false,
             activeJobId: job.jobId,
@@ -296,7 +315,7 @@ export async function prepareTranscode(job) {
     const currentFile = {
         name: path.basename(file.path),
         path: file.path,
-        size: file.size,
+        size: sourceIdentity.size,
         settingName: setting.name,
         outputMode: setting.outputMode,
         media: summarizeMedia(file.ffprobeData),

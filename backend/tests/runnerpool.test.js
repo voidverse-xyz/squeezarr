@@ -414,8 +414,17 @@ test("pool shutdown retains registry entries until socket finalization and close
     const finalization = new Promise((resolve) => {
         releaseFinalization = resolve;
     });
-    const socket = registry.get("shutdown-runner").ws;
+    const runner = registry.get("shutdown-runner");
+    const socket = runner.ws;
+    registry.markBusy(runner, { jobId: "slow", assignmentId: "decode", fileId: "video" });
+    registry.claimResult(socket, "slow", "decode");
     serializeSocketEvent(socket, () => finalization);
+    runner.lastHeartbeatAt = 0;
+    const received = once(socket, "message");
+    client.send(JSON.stringify({ type: "heartbeat", runnerId: runner.runnerId, metrics: { cpuPercent: 20 } }));
+    await received;
+    assert.equal(evictStaleRunners(), 0, "a live worker remains connected throughout a long decode");
+    assert.equal(runner.metrics.cpuPercent, 20);
     const draining = shutdownPool();
     await new Promise((resolve) => setImmediate(resolve));
     assert.ok(registry.get("shutdown-runner"), "registry is retained while finalization is active");

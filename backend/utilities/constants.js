@@ -40,6 +40,8 @@ export const RUNNER_OUTAGE_WARNING_MS = 5 * 60 * 1000;
 // ffprobe is untrusted input processing and must never hold the sequential queue indefinitely.
 // execFile enforces this wall-clock budget and force-kills the process when it expires.
 export const FFPROBE_TIMEOUT_MS = 30_000;
+// Full-stream decoding runs during finalization, outside the sequential probe queue.
+export const VERIFY_MEDIA_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 
 // --- Graceful shutdown ---
 // Docker gets a longer grace period than the application deadline, leaving time for the bounded

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, writeFile, readFile, copyFile, rm, stat, access } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, copyFile, rm, stat, access, rename, truncate, readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import * as db from "../database/index.js";
@@ -10,7 +10,10 @@ import * as settings from "../services/settings.js";
 import { validateSettings } from "../services/settings/validation.js";
 import { getMatchingSettings, probeMedia } from "../services/probe.js";
 import { prepareTranscode, finalizeTranscode, validateOutput } from "../services/ffmpeg.js";
-import { replace } from "../controllers/files/mutations.js";
+import { mediaIdentity, installReplacement, reconcileReplacement } from "../services/ffmpeg/shared.js";
+import { recoverStuckFiles, recoverOverwriteJournals } from "../services/processing.js";
+import { collectKnownOutputPaths } from "../utilities/scanpath.js";
+import { replace, requeue, deleteOutput, stop } from "../controllers/files/mutations.js";
 import {
     COLLECTION,
     SETTINGS_DOC_ID,
@@ -244,7 +247,7 @@ test("transcode output validation and replacement preserve originals on invalid 
     });
 
     await t.test(
-        "manual replacement rejects mismatched extensions and invalid media, then accepts valid video",
+        "manual replacement rejects mismatched extensions, invalid media and legacy results without source identity",
         async () => {
             const inputPath = path.join(dir, "manual.mp4");
             const outputPath = path.join(dir, "manual-output.mp4");
@@ -268,9 +271,234 @@ test("transcode output validation and replacement preserve originals on invalid 
                 transcodeResults: [{ ...file.transcodeResults[0], outputPath }],
             }));
             await copyFile(source, outputPath);
-            assert.equal((await replace("manual", "manual")).success, true);
-            assert.equal((await db.get(COLLECTION.files, "manual")).size, originalBytes.length);
-            await assert.rejects(access(outputPath), { code: "ENOENT" });
+            assert.equal((await replace("manual", "manual")).output, "unverified_transcode");
+            assert.deepEqual(await readFile(inputPath), originalBytes);
+            assert.deepEqual(await readFile(outputPath), originalBytes);
         },
     );
+});
+
+async function preparedFixture(t, { mode = OUTPUT_MODE.adjacent, audio = false } = {}) {
+    memoryDatabase(t);
+    const dir = await mkdtemp(path.join(os.tmpdir(), "squeezarr-protection-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const inputPath = path.join(dir, "source.mkv");
+    await run("ffmpeg", [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=64x64:d=3:r=25",
+        ...(audio ? ["-f", "lavfi", "-i", "sine=duration=3"] : []),
+        "-c:v",
+        "ffv1",
+        inputPath,
+    ]);
+    const original = await readFile(inputPath);
+    const profile = { id: "profile", name: "Profile", flags: "-c:v mpeg4 -an", outputMode: mode, suffix: ".encoded" };
+    await db.add(COLLECTION.settings, SETTINGS_DOC_ID, { transcodeSettings: [profile] });
+    const fileId = "movie";
+    const read = () => db.get(COLLECTION.files, fileId);
+    await db.add(COLLECTION.files, fileId, { path: inputPath, size: original.length, status: FILE_STATUS.queued });
+    const prepare = async (jobId) => {
+        await db.add(COLLECTION.jobs, jobId, {
+            type: JOB_TYPE.TRANSCODE_FILE,
+            status: JOB_STATUS.running,
+            payload: { fileId, settingId: profile.id },
+        });
+        const task = await prepareTranscode(await db.get(COLLECTION.jobs, jobId));
+        const job = await db.get(COLLECTION.jobs, jobId);
+        await run(task.executable, task.args);
+        return { ...task, finish: (exitCode = 0) => finalizeTranscode(job, { exitCode }) };
+    };
+    return { dir, fileId, read, original, prepare, ...(await prepare("first")) };
+}
+
+async function completedFixture(t) {
+    const fixture = await preparedFixture(t);
+    assert.equal((await fixture.finish()).completed, true);
+    return { ...fixture, encoded: await readFile(fixture.finalOutputPath) };
+}
+
+test("overwrite preserves a new source even if its bytes and length are identical", async (t) => {
+    const f = await preparedFixture(t, { mode: OUTPUT_MODE.overwrite });
+    const other = path.join(f.dir, "other.mkv");
+    await copyFile(f.inputPath, other);
+    const inode = (await stat(other)).ino;
+    await rename(other, f.inputPath);
+    assert.equal((await f.finish()).failed, true);
+    assert.equal((await stat(f.inputPath)).ino, inode);
+    assert.deepEqual(await readFile(f.inputPath), f.original);
+    const file = await f.read();
+    assert.equal(file.activeJobId, null);
+    assert.ok(collectKnownOutputPaths([file]).has(f.outputPath));
+    await access(f.outputPath);
+});
+
+test("truncated Matroska output with unchanged declared duration never replaces the source", async (t) => {
+    const f = await preparedFixture(t, { mode: OUTPUT_MODE.overwrite });
+    const duration = async () => JSON.parse((await probeMedia(f.outputPath)).stdout).format.duration;
+    const before = await duration();
+    await truncate(f.outputPath, Math.floor((await stat(f.outputPath)).size * 0.45));
+    assert.equal(await duration(), before);
+    assert.equal((await f.finish()).failed, true);
+    assert.deepEqual(await readFile(f.inputPath), f.original);
+    assert.equal((await f.read()).activeJobId, null);
+});
+
+test("a short but playable output cannot replace a complete source", async (t) => {
+    const f = await preparedFixture(t, { mode: OUTPUT_MODE.overwrite });
+    await run("ffmpeg", ["-y", "-v", "error", "-i", f.inputPath, "-t", "0.5", "-c:v", "mpeg4", f.outputPath]);
+    assert.equal((await f.finish()).failed, true);
+    assert.deepEqual(await readFile(f.inputPath), f.original);
+});
+
+test("overwrite fails if encoding lost the audio track", async (t) => {
+    const f = await preparedFixture(t, { mode: OUTPUT_MODE.overwrite, audio: true });
+    const outcome = await f.finish();
+    assert.equal(outcome.failed, true);
+    assert.match(outcome.error, /lost media streams/);
+    assert.deepEqual(await readFile(f.inputPath), f.original);
+});
+
+for (const changed of ["source", "output"]) {
+    test("manual replacement verifies the " + changed + " again after review", async (t) => {
+        const f = await completedFixture(t);
+        if (changed === "source") await writeFile(f.inputPath, f.encoded);
+        else await writeFile(f.finalOutputPath, f.original);
+        assert.equal((await replace(f.fileId, f.settingId)).output, changed + "_changed");
+        await access(f.inputPath);
+        await access(f.finalOutputPath);
+        assert.equal((await f.read()).overwriteJournal, null);
+    });
+}
+
+test("verified manual replacement commits the selected output and removes the backup", async (t) => {
+    const f = await completedFixture(t);
+    assert.equal((await replace(f.fileId, f.settingId)).success, true);
+    assert.deepEqual(await readFile(f.inputPath), f.encoded);
+    assert.deepEqual(await readdir(f.dir), ["source.mkv"]);
+    const file = await f.read();
+    assert.equal(file.status, FILE_STATUS.replaced);
+    assert.equal(file.size, f.encoded.length);
+    assert.equal(file.transcodeResults[0].outputPath, null);
+    assert.equal(file.overwriteJournal, null);
+});
+
+test("manual commit database failure restores both media files and permits retry", async (t) => {
+    const f = await completedFixture(t);
+    const model = db.getModel(COLLECTION.files);
+    const save = model.replaceOne;
+    let injected = false;
+    t.mock.method(model, "replaceOne", async (filter, doc) => {
+        if (!injected && doc.overwriteJournal?.phase === "committed") {
+            injected = true;
+            throw new Error("simulated write failure");
+        }
+        return save(filter, doc);
+    });
+    assert.equal((await replace(f.fileId, f.settingId)).success, false);
+    assert.equal(injected, true);
+    assert.deepEqual(await readFile(f.inputPath), f.original);
+    assert.deepEqual(await readFile(f.finalOutputPath), f.encoded);
+    assert.equal((await f.read()).overwriteJournal, null);
+    assert.equal((await replace(f.fileId, f.settingId)).success, true);
+});
+
+for (const phase of ["replacing", "committed"]) {
+    test("startup reconciles a manual replacement interrupted at " + phase, async (t) => {
+        const f = await completedFixture(t);
+        const journal = {
+            manual: true,
+            sourcePath: f.inputPath,
+            tempPath: f.finalOutputPath,
+            backupPath: path.join(f.dir, "backup.mkv"),
+            sourceIdentity: await mediaIdentity(f.inputPath),
+            outputIdentity: await mediaIdentity(f.finalOutputPath),
+            phase,
+        };
+        const committed = phase === "committed";
+        await installReplacement(journal);
+        await db.update(COLLECTION.files, f.fileId, (file) => ({
+            ...file,
+            overwriteJournal: journal,
+            ...(committed
+                ? {
+                      replaced: true,
+                      status: FILE_STATUS.replaced,
+                      size: f.encoded.length,
+                      transcodeResults: [
+                          { ...file.transcodeResults[0], status: RESULT_STATUS.replaced, outputPath: null },
+                      ],
+                  }
+                : {}),
+        }));
+        await recoverOverwriteJournals();
+        await recoverOverwriteJournals();
+        assert.equal((await f.read()).overwriteJournal, null);
+        assert.deepEqual(await readFile(f.inputPath), committed ? f.encoded : f.original);
+        if (committed) await assert.rejects(access(f.finalOutputPath), { code: "ENOENT" });
+        else assert.deepEqual(await readFile(f.finalOutputPath), f.encoded);
+        await assert.rejects(access(journal.backupPath), { code: "ENOENT" });
+    });
+}
+
+test("recovery never replaces a file that arrived after moving the original", async (t) => {
+    const f = await completedFixture(t);
+    const journal = {
+        sourcePath: f.inputPath,
+        tempPath: f.finalOutputPath,
+        backupPath: path.join(f.dir, "backup.mkv"),
+        sourceIdentity: await mediaIdentity(f.inputPath),
+        outputIdentity: await mediaIdentity(f.finalOutputPath),
+    };
+    await rename(f.inputPath, journal.backupPath);
+    await writeFile(f.inputPath, "external release");
+    for (const action of ["roll-back", "roll-forward"]) {
+        await assert.rejects(reconcileReplacement(journal, action), { code: "output_changed" });
+        assert.equal(await readFile(f.inputPath, "utf8"), "external release");
+        assert.deepEqual(await readFile(journal.backupPath), f.original);
+        assert.deepEqual(await readFile(f.finalOutputPath), f.encoded);
+    }
+});
+
+test("requeue with a missing source leaves the last good copy and its ownership untouched", async (t) => {
+    const f = await completedFixture(t);
+    await rename(f.inputPath, path.join(f.dir, "moved.mkv"));
+    const before = await f.read();
+    assert.equal((await requeue(f.fileId)).output, "source_unavailable");
+    assert.deepEqual(await f.read(), before);
+    assert.deepEqual(await readFile(f.finalOutputPath), f.encoded);
+});
+
+for (const exitCode of [0, 1]) {
+    test("requeue retains the previous result across a retry with exit code " + exitCode, async (t) => {
+        const f = await completedFixture(t);
+        assert.equal((await requeue(f.fileId)).success, true);
+        const pending = await f.read();
+        const retained = pending.transcodeResults[0];
+        assert.ok(retained.retainedId);
+        assert.ok(collectKnownOutputPaths([pending]).has(f.finalOutputPath));
+        await db.patch(COLLECTION.files, f.fileId, { activeProbeJobId: null, status: FILE_STATUS.queued });
+        const retry = await f.prepare("retry");
+        assert.notEqual(retry.finalOutputPath, f.finalOutputPath);
+        await retry.finish(exitCode);
+        const file = await f.read();
+        assert.equal(file.status, exitCode ? FILE_STATUS.failed : FILE_STATUS.transcoded);
+        assert.deepEqual(await readFile(f.finalOutputPath), f.encoded);
+        assert.ok(collectKnownOutputPaths([file]).has(f.finalOutputPath));
+        assert.equal((await deleteOutput(f.fileId, retained.retainedId)).success, true);
+        await assert.rejects(access(f.finalOutputPath), { code: "ENOENT" });
+        if (!exitCode) await access(retry.finalOutputPath);
+    });
+}
+
+test("startup preserves a user's stopped file after the job owner has gone", async (t) => {
+    memoryDatabase(t);
+    await db.add(COLLECTION.files, "stopped", { status: FILE_STATUS.queued, path: "movie.mkv" });
+    assert.equal((await stop("stopped")).success, true);
+    await recoverStuckFiles();
+    await recoverStuckFiles();
+    assert.equal((await db.get(COLLECTION.files, "stopped")).status, FILE_STATUS.stopped);
 });

@@ -2,7 +2,8 @@
 // removal. Every function returns the response envelope (getResult); failure is a returned value,
 // never a thrown exception. There is no auth/role argument — this is a single-user, single-instance
 // app (see AGENTS.md).
-import { access, rename, unlink } from "fs/promises";
+import { access, unlink } from "fs/promises";
+import { randomUUID } from "node:crypto";
 import path from "path";
 import * as db from "../../database/index.js";
 import { eventService, processingService, loggingService, jobService, ffmpegService } from "../../services/index.js";
@@ -17,6 +18,7 @@ import {
 import { getResult } from "shared/response.js";
 
 const REQUEUE_ALLOWED = new Set(REQUEUEABLE_STATUSES);
+const outputKey = (result) => result.retainedId ?? result.settingId;
 
 export function hasUnsettledLifecycle(file) {
     return Boolean(file?.activeJobId || file?.activeProbeJobId || file?.adjacentJournal || file?.overwriteJournal);
@@ -152,7 +154,7 @@ export async function deleteOutput(fileId, settingId) {
             return getResult(false, "file_lifecycle_unsettled");
         }
 
-        const result = file.transcodeResults?.find((r) => r.settingId === settingId && r.outputPath);
+        const result = file.transcodeResults?.find((r) => outputKey(r) === settingId && r.outputPath);
         if (!result) {
             return getResult(false, "output_not_found");
         }
@@ -164,9 +166,9 @@ export async function deleteOutput(fileId, settingId) {
         }
         await db.update(COLLECTION.files, fileId, (f) => ({
             ...f,
-            transcodeResults: (f.transcodeResults || []).map((r) =>
-                r.settingId === settingId ? { ...r, outputPath: null, outputSize: 0 } : r,
-            ),
+            transcodeResults: (f.transcodeResults || [])
+                .filter((r) => r.retainedId !== settingId)
+                .map((r) => (outputKey(r) === settingId ? { ...r, outputPath: null, outputSize: 0 } : r)),
         }));
 
         return getResult(true, "output_deleted");
@@ -184,7 +186,7 @@ export async function replace(fileId, settingId) {
         }
 
         const result = file.transcodeResults?.find(
-            (r) => r.settingId === settingId && r.status === RESULT_STATUS.done && r.outputPath,
+            (r) => outputKey(r) === settingId && r.status === RESULT_STATUS.done && r.outputPath,
         );
         if (!result) {
             return getResult(false, "transcode_result_not_found");
@@ -200,31 +202,17 @@ export async function replace(fileId, settingId) {
             return getResult(false, "output_missing_on_disk");
         }
 
-        let outputStat;
         try {
-            outputStat = await ffmpegService.validateOutput(result.outputPath);
+            await ffmpegService.validateOutput(result.outputPath);
         } catch {
             return getResult(false, "invalid_transcode_output");
         }
 
-        try {
-            // rename() atomically replaces the destination on the same filesystem, so the original
-            // is never deleted unless the output is already in place.
-            await rename(result.outputPath, file.path);
-        } catch (error) {
-            return getResult(false, `replace_failed: ${error.message}`);
+        if (!result.sourceIdentity || !result.outputIdentity) {
+            return getResult(false, "unverified_transcode");
         }
-
-        await db.update(COLLECTION.files, fileId, (f) => ({
-            ...f,
-            status: FILE_STATUS.replaced,
-            replaced: true,
-            replacedAt: new Date().toISOString(),
-            size: outputStat.size,
-            transcodeResults: (f.transcodeResults || []).map((r) =>
-                r.settingId === settingId ? { ...r, outputPath: null, status: RESULT_STATUS.replaced } : r,
-            ),
-        }));
+        const error = await processingService.replaceManually(file, result);
+        if (error) return getResult(false, error);
         loggingService.log("api", `replaced ${file.path} with "${result.settingName}" output`);
         return getResult(true, "file_replaced");
     });
@@ -244,15 +232,17 @@ export async function requeue(fileId) {
             return getResult(false, "file_stop_in_progress");
         }
 
-        const outputDeletion = await deleteAllTrackedOutputs(file);
-        if (!outputDeletion.deleted) {
-            await db.patch(COLLECTION.files, fileId, { errorMessage: outputDeletion.error.message });
-            return getResult(false, `could_not_delete_output: ${outputDeletion.error.message}`);
+        let source;
+        try {
+            source = await ffmpegService.validateOutput(file.path);
+        } catch {
+            return getResult(false, "source_unavailable");
         }
 
         // Snapshot and conditionally fail the old generation while this file section is still held.
         // No job search occurs after publishing/releasing the new probe generation.
         await jobService.failOutstandingForFile(fileId, "Superseded by file requeue");
+        const probeJobId = jobService.createId();
         await db.update(COLLECTION.files, fileId, (current) =>
             current
                 ? {
@@ -264,7 +254,8 @@ export async function requeue(fileId) {
                       cancelled: false,
                       activeJobId: null,
                       activeSettingId: null,
-                      activeProbeJobId: null,
+                      activeProbeJobId: probeJobId,
+                      size: source.size,
                       activePhase: null,
                       failureMessage: null,
                       currentOutputPath: null,
@@ -272,13 +263,11 @@ export async function requeue(fileId) {
                       processingStartedAt: null,
                       overwriteJournal: null,
                       adjacentJournal: null,
-                      transcodeResults: [],
+                      transcodeResults: (current.transcodeResults || [])
+                          .filter((r) => r.outputPath)
+                          .map((r) => ({ ...r, retainedId: r.retainedId ?? randomUUID() })),
                   }
                 : current,
-        );
-        const probeJobId = jobService.createId();
-        await db.update(COLLECTION.files, fileId, (current) =>
-            current?.status === FILE_STATUS.pending ? { ...current, activeProbeJobId: probeJobId } : current,
         );
         try {
             await jobService.createPending(JOB_TYPE.PROBE_FILE, { fileId }, probeJobId);
@@ -362,6 +351,7 @@ export async function stop(
         await failJob(jobId, "Stopped by user");
     }
     if (stopped.activeJobId) {
+        ffmpegService.cancelVerification(stopped.activeJobId);
         wakeup();
     }
     log("api", `stop ${stopped.path}`);

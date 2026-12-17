@@ -73,6 +73,13 @@ async function onRegister(ws, message) {
     notifyIdle();
 }
 
+export function handleHeartbeat(ws, data) {
+    const message = readMessage(data);
+    if (message?.type !== "heartbeat") return false;
+    onHeartbeat(ws, message);
+    return true;
+}
+
 function onHeartbeat(ws, { runnerId, metrics }) {
     const runner = registry.get(runnerId);
     if (!runner || runner.ws !== ws) {
