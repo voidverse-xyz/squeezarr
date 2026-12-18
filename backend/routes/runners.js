@@ -19,7 +19,7 @@ router.post(
     trackRequestHandler(async (req, res) => {
         const body = req.body ?? {};
         const runnerId = sanitize.text(body.runnerId);
-        const paused = sanitize.bool(body.paused);
+        const paused = sanitize.bool(body.paused, null);
 
         const result = await runnersController.setPaused(runnerId, paused);
 

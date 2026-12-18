@@ -11,6 +11,7 @@ export async function getProcessing() {
 }
 
 export async function setProcessing(paused) {
+    if (typeof paused !== "boolean") return getResult(false, "invalid_paused");
     const settings = await settingsService.setProcessing(paused);
 
     loggingService.log("api", `processing ${paused ? "paused" : "resumed"}`);

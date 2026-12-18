@@ -18,7 +18,7 @@ router.post(
     "/processing",
     trackRequestHandler(async (req, res) => {
         const body = req.body ?? {};
-        const paused = sanitize.bool(body.paused);
+        const paused = sanitize.bool(body.paused, null);
 
         const result = await actionsController.setProcessing(paused);
 

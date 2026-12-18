@@ -15,6 +15,7 @@ export async function list() {
 // Pause/resume one runner so it stops (or resumes) taking new jobs; a paused runner finishes
 // any job already in flight. No-op-safe: a runner that has since disconnected returns a failure.
 export async function setPaused(runnerId, paused) {
+    if (typeof paused !== "boolean") return getResult(false, "invalid_paused");
     if (!runnerpoolService.setPaused(runnerId, paused)) {
         return getResult(false, "runner_not_found");
     }

@@ -6,7 +6,11 @@ const str = (raw) => (typeof raw === "string" ? raw.trim() : "");
 
 export const sanitize = {
     text: (raw) => str(raw),
-    bool: (raw) => raw === true || raw === "true",
+    bool: (raw, fallback = false) => {
+        if (raw === true || raw === "true") return true;
+        if (raw === false || raw === "false") return false;
+        return fallback;
+    },
     int: (raw, { min, max, fallback } = {}) => {
         let n = parseInt(raw, 10);
         if (Number.isNaN(n)) return fallback;

@@ -23,8 +23,9 @@ ENV NODE_ENV="production" \
 WORKDIR /server
 
 # Workspace manifests first for layer caching, then install all workspaces including dev tooling.
-COPY ./package.json ./package-lock.json ./
-COPY ./.prettierrc ./.prettierignore ./
+# Host checkouts can be owner-only. The runtime user must be able to read the workspace metadata.
+COPY --chown=node:node ./package.json ./package-lock.json ./
+COPY --chown=node:node ./.prettierrc ./.prettierignore ./
 COPY shared/package.json ./shared/
 COPY backend/package.json ./backend/
 COPY frontend/package.json ./frontend/

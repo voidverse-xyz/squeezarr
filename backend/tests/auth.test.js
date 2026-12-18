@@ -107,6 +107,24 @@ test("an explicit admin password takes precedence over passwordless mode", () =>
         }),
     ));
 
+test("passwordless requests still need an explicit pause or resume value", () =>
+    withEnv({ [auth.PASSWORDLESS_ENV]: "true", [auth.ADMIN_PASSWORD_ENV]: undefined }, () =>
+        withApi(async (baseUrl) => {
+            for (const route of ["actions/processing", "runners/pause"]) {
+                for (const paused of [undefined, null, "no", 0, {}]) {
+                    const response = await fetch(`${baseUrl}/api/${route}`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ runnerId: "test-worker", paused }),
+                    });
+                    const result = await response.json();
+                    assert.equal(result.success, false);
+                    assert.equal(result.output, "invalid_paused");
+                }
+            }
+        }),
+    ));
+
 test("password login returns a signed session token that verifies until expiry", () =>
     withEnv({ [auth.ADMIN_PASSWORD_ENV]: "admin-password" }, () => {
         const result = auth.authenticatePassword("admin-password", "client", 1_000);
