@@ -35,6 +35,39 @@ function makeJob({ claimReturns } = {}) {
 const notPaused = async () => ({ processingPaused: false });
 const alwaysRunning = () => true;
 
+test("a successful scan covers its pending batch but not a later request", async () => {
+    const job = makeJob({ claimReturns: (jobId) => ({ jobId, type: JOB_TYPE.SCAN_DIRECTORY }) });
+    const scans = [];
+    const options = {
+        handlers: { [JOB_TYPE.SCAN_DIRECTORY]: async (entry) => scans.push(entry.jobId) },
+        job,
+        getSettings: notPaused,
+        isRunning: alwaysRunning,
+    };
+    await runPendingJobs([{ jobId: "a" }, { jobId: "b" }], options);
+    await runPendingJobs([{ jobId: "c" }], options);
+    assert.deepEqual(scans, ["a", "c"]);
+    assert.deepEqual(job.completed, ["a", "b", "c"]);
+});
+
+test("a failed scan leaves the next request eligible to retry", async () => {
+    const job = makeJob({ claimReturns: (jobId) => ({ jobId, type: JOB_TYPE.SCAN_DIRECTORY }) });
+    const scans = [];
+    const scan = async ({ jobId }) => {
+        scans.push(jobId);
+        if (jobId === "a") throw new Error("scan failed");
+    };
+    await runPendingJobs([{ jobId: "a" }, { jobId: "b" }], {
+        handlers: { [JOB_TYPE.SCAN_DIRECTORY]: scan },
+        job,
+        getSettings: notPaused,
+        isRunning: alwaysRunning,
+    });
+    assert.deepEqual(scans, ["a", "b"]);
+    assert.deepEqual(job.completed, ["b"]);
+    assert.equal(job.failed.length, 1);
+});
+
 function deferred() {
     let resolve;
     let reject;

@@ -5,7 +5,7 @@
 import * as db from "../../database/index.js";
 import * as logging from "../logging.js";
 import * as processing from "../processing.js";
-import { COLLECTION, JOB_STATUS, FILE_STATUS } from "shared/domain.js";
+import { COLLECTION, JOB_STATUS, JOB_TYPE, FILE_STATUS } from "shared/domain.js";
 
 // Undo a transcode claim/prepare when no runner could take it after all (a runner disconnected in
 // the gap between the capacity check and the assignment). Returns the job to pending and the file
@@ -145,6 +145,9 @@ export async function resetTranscode(
 // loop is shutting down ("stopped") or processing was paused mid-batch ("paused") — the job
 // already running is awaited to completion either way, only new starts are withheld.
 export async function runPendingJobs(pendingJobs, { handlers, job, getSettings, isRunning }) {
+    // Every scan in this snapshot was requested before the first walk began. Requests
+    // arriving during the walk belong to the next batch and must still run.
+    let scanned = false;
     for (const pendingJob of pendingJobs) {
         if (!isRunning()) {
             return "stopped";
@@ -180,7 +183,10 @@ export async function runPendingJobs(pendingJobs, { handlers, job, getSettings, 
         }
 
         try {
-            await handler(claimed);
+            if (claimed.type !== JOB_TYPE.SCAN_DIRECTORY || !scanned) {
+                await handler(claimed);
+                if (claimed.type === JOB_TYPE.SCAN_DIRECTORY) scanned = true;
+            }
             await job.complete(claimed.jobId);
         } catch (error) {
             await persistInlineFailure(job, claimed, error);

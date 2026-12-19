@@ -56,6 +56,13 @@ export async function listRunning() {
     return db.find(COLLECTION.jobs, { status: JOB_STATUS.running });
 }
 
+export async function listActiveProbes() {
+    return db.find(COLLECTION.jobs, {
+        type: JOB_TYPE.PROBE_FILE,
+        status: { $in: [JOB_STATUS.pending, JOB_STATUS.running] },
+    });
+}
+
 export async function listOutstandingForFile(fileId) {
     return db.find(COLLECTION.jobs, {
         "payload.fileId": fileId,

@@ -5,6 +5,7 @@ import * as db from "../database/index.js";
 import * as settings from "./settings.js";
 import * as event from "./event.js";
 import * as job from "./job.js";
+import { withFileLifecycleCriticalSection } from "./processing.js";
 import { getMatchingSettings } from "./probe.js";
 import * as logging from "./logging.js";
 import * as serverConfig from "../utilities/config.js";
@@ -99,6 +100,36 @@ async function walkDirectory(dir, extensions) {
     return results;
 }
 
+export async function queueScanProbes(files, discoveredPaths, transcodeSettings) {
+    const active = new Set((await job.listActiveProbes()).map((probe) => probe.payload.fileId));
+    const candidates = files
+        .filter((file) => file.status === FILE_STATUS.pending || file.status === FILE_STATUS.ignored)
+        .filter((file) => !active.has(file.fileId) && !file.activeProbeJobId)
+        .sort((a, b) => (a.size || 0) - (b.size || 0));
+
+    let queued = 0;
+    for (const { fileId, status, path: filePath } of candidates) {
+        if (status === FILE_STATUS.ignored) {
+            if (!discoveredPaths.has(filePath)) continue;
+            const matching = await getMatchingSettings(transcodeSettings, filePath);
+            if (!matching.length) continue;
+        }
+
+        // Stop, removal or a manual requeue may have won while the scan was running.
+        await withFileLifecycleCriticalSection(fileId, async () => {
+            const current = await db.get(COLLECTION.files, fileId);
+            if (current?.status !== status || current.cancelled || current.activeProbeJobId || current.activeJobId)
+                return;
+            if (status === FILE_STATUS.ignored) {
+                await db.patch(COLLECTION.files, fileId, { status: FILE_STATUS.pending });
+            }
+            await event.enqueue(JOB_TYPE.PROBE_FILE, { fileId });
+            queued++;
+        });
+    }
+    return queued;
+}
+
 export async function handleScanDirectory() {
     const config = await settings.get();
     logging.log("scan", `scanning ${serverConfig.dataDir}`);
@@ -150,16 +181,9 @@ export async function handleScanDirectory() {
     logging.log("scan", `complete: ${discoveredFiles.length} video file(s) found, ${newFileCount} new`);
 
     const allFiles = await db.getAll(COLLECTION.files);
-    const pendingFiles = allFiles
-        .filter((file) => file.status === FILE_STATUS.pending)
-        .sort((a, b) => (a.size || 0) - (b.size || 0));
-
-    for (const file of pendingFiles) {
-        await event.enqueue(JOB_TYPE.PROBE_FILE, { fileId: file.fileId });
-    }
-
-    if (pendingFiles.length > 0) {
-        logging.log("scan", `queued ${pendingFiles.length} file(s) for probing`);
+    const queued = await queueScanProbes(allFiles, new Set(discoveredFiles), config.transcodeSettings);
+    if (queued > 0) {
+        logging.log("scan", `queued ${queued} file(s) for probing`);
     }
 
     await reconcileQueuedFiles(config.transcodeSettings || []);

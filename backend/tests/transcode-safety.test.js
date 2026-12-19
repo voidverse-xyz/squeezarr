@@ -9,6 +9,7 @@ import * as db from "../database/index.js";
 import * as settings from "../services/settings.js";
 import { validateSettings } from "../services/settings/validation.js";
 import { getMatchingSettings, probeMedia } from "../services/probe.js";
+import { queueScanProbes } from "../services/scanner.js";
 import { prepareTranscode, finalizeTranscode, validateOutput } from "../services/ffmpeg.js";
 import { mediaIdentity, installReplacement, reconcileReplacement } from "../services/ffmpeg/shared.js";
 import { recoverStuckFiles, recoverOverwriteJournals } from "../services/processing.js";
@@ -52,6 +53,39 @@ function memoryDatabase(t) {
         }));
     }
 }
+
+test("scans reuse pending and running probes and respect concurrent stop and requeue", async (t) => {
+    memoryDatabase(t);
+    for (const id of ["pending", "running", "stopped", "owned", "new"]) {
+        await db.add(COLLECTION.files, id, { path: `/data/${id}.mkv` });
+    }
+    for (const status of [JOB_STATUS.pending, JOB_STATUS.running]) {
+        await db.add(COLLECTION.jobs, status, { type: JOB_TYPE.PROBE_FILE, status, payload: { fileId: status } });
+    }
+    const files = await db.getAll(COLLECTION.files);
+    await db.patch(COLLECTION.files, "stopped", { status: FILE_STATUS.stopped });
+    await db.patch(COLLECTION.files, "owned", { activeProbeJobId: "manual" });
+    assert.equal(await queueScanProbes(files, new Set(), []), 1);
+    assert.equal(await queueScanProbes(files, new Set(), []), 0);
+    const probes = await db.getAll(COLLECTION.jobs);
+    assert.deepEqual(probes.map((job) => job.payload.fileId).sort(), ["new", "pending", "running"]);
+});
+
+test("a rescan only revisits ignored sources still present and matching an enabled profile", async (t) => {
+    memoryDatabase(t);
+    for (const name of ["video.mkv", "other.avi", "gone.mkv"]) {
+        await db.add(COLLECTION.files, name, { path: `/data/${name}`, status: FILE_STATUS.ignored });
+    }
+    const files = await db.getAll(COLLECTION.files);
+    const paths = new Set(["/data/video.mkv", "/data/other.avi"]);
+    const profile = { enabled: false, fileExtensions: ["mkv"] };
+    assert.equal(await queueScanProbes(files, paths, [profile]), 0);
+    assert.equal(await queueScanProbes(files, paths, [{ ...profile, enabled: true }]), 1);
+    assert.equal((await db.get(COLLECTION.files, "video.mkv")).status, FILE_STATUS.pending);
+    assert.equal((await db.get(COLLECTION.files, "other.avi")).status, FILE_STATUS.ignored);
+    assert.equal((await db.get(COLLECTION.files, "gone.mkv")).status, FILE_STATUS.ignored);
+    assert.equal((await db.getAll(COLLECTION.jobs))[0].payload.fileId, "video.mkv");
+});
 
 test("built-in enabled overrides survive schema persistence, pause changes and revision checks", async (t) => {
     memoryDatabase(t);
