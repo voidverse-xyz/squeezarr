@@ -1,0 +1,183 @@
+.settings-row,
+.templates > div,
+.profile-heading,
+.metadata {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+.settings-row,
+.templates,
+.settings-grid,
+.profile {
+    padding: var(--inset);
+}
+.settings-row + .settings-row {
+    border-top: 1px solid var(--line);
+}
+.settings-row p {
+    margin-top: 4px;
+    max-width: 65ch;
+}
+.profile,
+.templates {
+    display: grid;
+    gap: 13px;
+    overflow-wrap: anywhere;
+}
+.profile-heading h3 {
+    font-size: 1.07rem;
+}
+.profile .actions {
+    gap: 10px;
+    margin-top: 3px;
+}
+.metadata {
+    font-size: 0.9rem;
+    gap: 7px;
+    justify-content: flex-start;
+    color: var(--muted);
+}
+.metadata span {
+    background: var(--raised);
+    border-radius: 5px;
+    padding: 4px 8px;
+}
+.templates p {
+    max-width: 80ch;
+}
+.profile-dialog {
+    width: min(760px, calc(100vw - 28px));
+}
+.profile-dialog[open],
+.profile-dialog form {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+.profile-dialog .dialog-body,
+.editor-body {
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+.profile-dialog .dialog-actions,
+.profile-dialog .dialog-heading {
+    flex-shrink: 0;
+}
+.profile-dialog form > .banner {
+    border-radius: 0;
+    padding-block: 8px;
+    flex-shrink: 0;
+}
+.editor-body {
+    padding: var(--inset);
+    display: grid;
+    gap: 20px;
+}
+.form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+}
+.form-grid label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.full {
+    grid-column: 1/-1;
+}
+.form-grid .check {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    cursor: pointer;
+}
+.check input {
+    margin-top: 2px;
+}
+.check small {
+    display: block;
+    margin-top: 3px;
+}
+fieldset {
+    border: none;
+    padding: 0;
+    min-width: 0;
+}
+legend {
+    font-size: 1.02rem;
+    font-weight: 600;
+    padding: 0 0 12px;
+    color: var(--accent);
+}
+.form-detail {
+    border-radius: 9px;
+    background: var(--nav);
+    border: 1px solid var(--line);
+    min-width: 0;
+}
+.form-detail summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 550;
+    list-style: none;
+    padding: 13px;
+}
+.form-detail summary::-webkit-details-marker {
+    display: none;
+}
+.form-detail[open] svg {
+    transform: rotate(90deg);
+}
+.form-detail .form-grid {
+    padding: 4px 15px 16px;
+}
+.range {
+    display: grid;
+    gap: 12px;
+    grid-template-columns: 1fr 1fr 1fr;
+    align-items: center;
+    font-size: 0.91rem;
+    padding: 0 15px 12px;
+}
+.preview-row {
+    display: grid;
+    gap: 5px;
+    border-top: 1px solid var(--line);
+    padding-top: 12px;
+}
+.preview-row span {
+    font-size: 0.9rem;
+}
+@media (max-width: 640px) {
+    .form-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .profile-dialog {
+        max-height: 96dvh;
+    }
+    .profile-dialog .dialog-heading,
+    .profile-dialog .dialog-actions {
+        padding-block: 10px;
+    }
+    .profile-dialog .dialog-actions .button {
+        font-size: 0.85rem;
+        padding: 7px;
+    }
+    .profile-dialog .dialog-actions svg {
+        display: none;
+    }
+    .range {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+    }
+    .range strong {
+        grid-column: 1/-1;
+    }
+}
+.excluded {
+    color: var(--warning);
+}

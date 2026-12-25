@@ -1,0 +1,56 @@
+FROM node:22-bookworm-slim AS web
+WORKDIR /src
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --ignore-scripts --no-fund --no-audit && npm cache clean --force
+COPY web/ ./
+# Vite preserves the source mode of files copied out of public/. The runtime
+# UID must also read assets produced from a checkout with a private umask.
+RUN npm run build && chmod -R a+rX dist
+
+FROM golang:1.27-bookworm AS backend
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
+COPY cmd/ cmd/
+COPY internal/ internal/
+ARG VERSION=v2-dev
+ENV CGO_ENABLED=1 GOMAXPROCS=2
+RUN --mount=type=cache,id=squeezarr-v2-go,target=/root/.cache/go-build \
+    go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/ ./cmd/squeezarr ./cmd/squeezarr-import
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg tini \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -o 1000 -g 1000 -m 0700 -d /config /data /spool /spools /scratch
+WORKDIR /app
+COPY --from=backend /out/ /app/
+COPY --from=web /src/dist /app/web
+ENV HOME=/tmp PORT=3000
+USER 1000:1000
+EXPOSE 3000
+HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=3 CMD ["/app/squeezarr","health"]
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/bin/tini","--","/app/squeezarr"]
+
+# Opt in with --target checks. Compile once and run the suite as the same
+# unprivileged user with the same codec binaries as the monitor.
+FROM web AS check-web
+RUN --network=none npm run format:check && npm test
+
+FROM backend AS check-go
+COPY api/ api/
+RUN --network=none --mount=type=cache,id=squeezarr-v2-go,target=/root/.cache/go-build \
+    test -z "$(gofmt -l cmd internal api)" && go vet ./... && \
+    mkdir /checks && go test -race -c -ldflags="-s -w" -o /checks/ ./...
+
+FROM runtime AS checks
+HEALTHCHECK NONE
+COPY --from=check-web /src/dist/ /app/web/
+COPY --from=check-go /checks/ /checks/
+COPY --chown=1000:1000 api/ /project/api/
+COPY --chown=1000:1000 internal/ /project/internal/
+WORKDIR /project/api
+ENV SQUEEZARR_TEST_MEDIA=1 GOMAXPROCS=2
+ENTRYPOINT ["/usr/bin/tini","--","/bin/sh","-ec","for suite in /checks/*.test; do echo \"Running $suite\"; \"$suite\" -test.timeout=10m -test.v; done"]
+
+FROM runtime AS release

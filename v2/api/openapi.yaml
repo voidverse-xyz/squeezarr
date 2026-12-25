@@ -1,0 +1,2356 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Squeezarr monitor API",
+    "version": "2.0.0-dev",
+    "description": "Same-origin administrative API. Check /auth/session first. A passwordless monitor grants full access to anyone who can reach it. Use a trusted network and TLS for remote access. Runner credentials never authorize this API.\n\nEvery POST and PUT requires one JSON object of at most 1 MiB, including {} for commands without arguments. Send UTF-8 JSON with unique field names (case-insensitive), no nulls and nesting depth at most 32. Cross-site browser writes are denied. Treat output as a stable machine code. Epoch timestamps use milliseconds. Byte counts are decimal strings.\n\nKeep the same filters and sort when following nextCursor. Page contents may change between reads. For uncertain writes, check the receipt or refresh state before deciding whether to issue another command.\n\nWhen /system reports reviewOnly, commands return 409 review_only. Read operations, profile previews and authentication remain available."
+  },
+  "servers": [{"url": "/api/v2"}],
+  "security": [{"sessionBearer": []}],
+  "tags": [
+    {"name": "Health", "description": "Process and database probes."},
+    {"name": "Session", "description": "Monitor access and session revocation."},
+    {"name": "Monitor", "description": "Storage health, processing and worker availability."},
+    {"name": "Settings", "description": "Profile policy, matching and scheduled scans."},
+    {"name": "Library", "description": "Current sources and explicit queue controls."},
+    {
+      "name": "Maintenance",
+      "description": "Controlled publication with processing paused. These actions can change or remove source media."
+    },
+    {"name": "Activity", "description": "Jobs, conversion history and events."}
+  ],
+  "paths": {
+    "/events": {
+      "get": {
+        "tags": ["Activity"],
+        "operationId": "subscribeToChanges",
+        "summary": "Subscribe to authenticated monitor changes",
+        "description": "Use streaming fetch with the same bearer header as other reads. Each refresh event has a decimal sequence as its data. Refresh visible projections on the first event of each connection and when this value increases. The sequence is process-local. Bursts are coalesced at one-second intervals and idle connections receive keepalive comments. No history or control data is sent.",
+        "responses": {
+          "200": {
+            "description": "Server-sent refresh events.",
+            "content": {"text/event-stream": {"schema": {"type": "string"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "429": {"$ref": "#/components/responses/RateLimited"}
+        }
+      }
+    },
+    "/live": {
+      "get": {
+        "tags": ["Health"],
+        "operationId": "getLiveness",
+        "summary": "Check that the monitor is running",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Success"},
+                    {
+                      "type": "object",
+                      "properties": {"output": {"type": "string", "const": "live"}, "data": {"type": "null"}}
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": ["Health"],
+        "operationId": "getReadiness",
+        "summary": "Check database readiness",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Success"},
+                    {
+                      "type": "object",
+                      "properties": {"output": {"type": "string", "const": "ready"}, "data": {"type": "null"}}
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/auth/session": {
+      "get": {
+        "tags": ["Session"],
+        "operationId": "getSession",
+        "summary": "Discover the authentication mode and check a session",
+        "description": "The monitor returns HTTP 200 with authenticated false for missing, expired or revoked sessions. Passwordless mode always returns authenticated true.",
+        "security": [{"sessionBearer": []}, {}],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Success"},
+                    {
+                      "type": "object",
+                      "properties": {
+                        "output": {"type": "string", "const": "session"},
+                        "data": {"$ref": "#/components/schemas/Session"}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "tags": ["Session"],
+        "operationId": "login",
+        "summary": "Start an administrative session",
+        "description": "The monitor limits failed logins by client address over 15 minutes. A passwordless monitor returns an authenticated session without issuing a token.",
+        "security": [],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Login"}}}},
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Success"},
+                    {
+                      "type": "object",
+                      "properties": {
+                        "output": {"type": "string", "const": "authenticated"},
+                        "data": {"$ref": "#/components/schemas/LoginResult"}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "429": {"$ref": "#/components/responses/RateLimited"}
+        }
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "tags": ["Session"],
+        "operationId": "logout",
+        "summary": "Revoke the supplied session",
+        "description": "Include the session bearer token to revoke it. This request also succeeds when there is no valid token.",
+        "security": [{"sessionBearer": []}, {}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Empty"}}}},
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Success"},
+                    {
+                      "type": "object",
+                      "properties": {"output": {"type": "string", "const": "logged_out"}, "data": {"type": "null"}}
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"}
+        }
+      }
+    },
+    "/system": {
+      "get": {
+        "tags": ["Monitor"],
+        "operationId": "getSystem",
+        "summary": "Read storage, queue and worker metrics",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Success"},
+                    {
+                      "type": "object",
+                      "properties": {
+                        "output": {"type": "string", "const": "system"},
+                        "data": {"$ref": "#/components/schemas/System"}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/processing": {
+      "get": {
+        "tags": ["Monitor"],
+        "operationId": "getProcessing",
+        "summary": "Read the global pause state",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Success"},
+                    {
+                      "type": "object",
+                      "properties": {
+                        "output": {"type": "string", "const": "processing"},
+                        "data": {"$ref": "#/components/schemas/Pause"}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      },
+      "put": {
+        "tags": ["Monitor"],
+        "operationId": "setProcessing",
+        "summary": "Pause or resume automatic processing",
+        "description": "Pausing stops new automatic claims. Work already admitted can finish. A legacy import, unfinished removal or manual replacement can prevent resuming.",
+        "parameters": [{"$ref": "#/components/parameters/CommandKey"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Pause"}}}},
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProcessingUpdatedResponse"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/workers": {
+      "get": {
+        "tags": ["Monitor"],
+        "operationId": "listWorkers",
+        "summary": "List the local worker and connected render nodes",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Success"},
+                    {
+                      "type": "object",
+                      "properties": {
+                        "output": {"type": "string", "const": "workers"},
+                        "data": {"type": "array", "items": {"$ref": "#/components/schemas/Worker"}}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/workers/{id}/pause": {
+      "put": {
+        "tags": ["Monitor"],
+        "operationId": "setWorkerPause",
+        "summary": "Pause or resume a worker",
+        "description": "The desired pause state persists across reconnects.",
+        "parameters": [{"$ref": "#/components/parameters/Id"}, {"$ref": "#/components/parameters/CommandKey"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Pause"}}}},
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/WorkerUpdatedResponse"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/scans": {
+      "post": {
+        "tags": ["Monitor"],
+        "operationId": "requestScans",
+        "summary": "Request a scan for every configured root",
+        "parameters": [{"$ref": "#/components/parameters/CommandKey"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Empty"}}}},
+        "responses": {
+          "202": {
+            "description": "Request accepted. Follow the returned job ID or IDs in /jobs.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScanRequestedResponse"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/roots/{id}/scan": {
+      "post": {
+        "tags": ["Monitor"],
+        "operationId": "requestRootScan",
+        "summary": "Request a scan for one root",
+        "parameters": [{"$ref": "#/components/parameters/Id"}, {"$ref": "#/components/parameters/CommandKey"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Empty"}}}},
+        "responses": {
+          "202": {
+            "description": "Request accepted. Follow the returned job ID or IDs in /jobs.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ScanRequestedResponse"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/roots/{id}/check": {
+      "post": {
+        "tags": ["Monitor"],
+        "operationId": "checkRoot",
+        "summary": "Refresh storage health evidence",
+        "description": "A successful request can report a held or recovering root. Check status before assuming the storage is usable.",
+        "parameters": [{"$ref": "#/components/parameters/Id"}, {"$ref": "#/components/parameters/CommandKey"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Empty"}}}},
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RootCheckedResponse"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/settings": {
+      "get": {
+        "tags": ["Settings"],
+        "operationId": "getSettings",
+        "summary": "Read the settings revision, profiles and optional templates",
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Success"},
+                    {
+                      "type": "object",
+                      "properties": {
+                        "output": {"type": "string", "const": "settings"},
+                        "data": {"$ref": "#/components/schemas/SettingsView"}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      },
+      "put": {
+        "tags": ["Settings"],
+        "operationId": "updateSettings",
+        "summary": "Replace the current settings snapshot",
+        "description": "Omit templates. Match the submitted revision to If-Match. A stale revision returns settings_conflict. Profile changes can invalidate queued plans.",
+        "parameters": [{"$ref": "#/components/parameters/CommandKey"}, {"$ref": "#/components/parameters/Revision"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SettingsUpdate"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SettingsSavedResponse"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {"$ref": "#/components/responses/InvalidPolicy"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/profiles/preview": {
+      "post": {
+        "tags": ["Settings"],
+        "operationId": "previewProfile",
+        "summary": "Evaluate one profile against catalogued files",
+        "description": "Evaluate the draft as enabled, substituting it for a saved profile with the same ID. The preview checks competing enabled overwrite rules and fallback compatibility. It does not schedule jobs or change files. Restart without a cursor if paging returns 400 invalid_request after a profile or catalog change.",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PreviewRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Success"},
+                    {
+                      "type": "object",
+                      "properties": {
+                        "output": {"type": "string", "const": "preview"},
+                        "data": {"$ref": "#/components/schemas/PreviewPage"}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {"$ref": "#/components/responses/InvalidPolicy"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/files": {
+      "get": {
+        "tags": ["Library"],
+        "operationId": "listFiles",
+        "summary": "List active catalog sources",
+        "description": "Search relative paths. Name sorts by ascending path. Size sorts largest first. Removed sources are excluded.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Search"},
+          {"$ref": "#/components/parameters/Cursor"},
+          {"$ref": "#/components/parameters/Limit"},
+          {"$ref": "#/components/parameters/FileSort"},
+          {"$ref": "#/components/parameters/FileStatus"},
+          {"$ref": "#/components/parameters/Root"},
+          {"$ref": "#/components/parameters/Codec"},
+          {"$ref": "#/components/parameters/Profile"}
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Success"},
+                    {
+                      "type": "object",
+                      "properties": {
+                        "output": {"type": "string", "const": "files"},
+                        "data": {"$ref": "#/components/schemas/FilePage"}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/files/{id}": {
+      "get": {
+        "tags": ["Library"],
+        "operationId": "getFile",
+        "summary": "Review facts, policy decisions and recent activity",
+        "description": "Returns 50 results per page with current action eligibility. Use nextCursor to request older results. Jobs and attempts always show the latest 50 each. Removed sources return not_found.",
+        "parameters": [{"$ref": "#/components/parameters/Id"}, {"$ref": "#/components/parameters/Cursor"}],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Success"},
+                    {
+                      "type": "object",
+                      "properties": {
+                        "output": {"type": "string", "const": "file"},
+                        "data": {"$ref": "#/components/schemas/Details"}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/files/{id}/stop": {
+      "post": {
+        "tags": ["Library"],
+        "operationId": "stopFile",
+        "summary": "Stop active or queued work for the current file version",
+        "parameters": [
+          {"$ref": "#/components/parameters/Id"},
+          {"$ref": "#/components/parameters/CommandKey"},
+          {"$ref": "#/components/parameters/Revision"}
+        ],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Empty"}}}},
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/FileUpdatedResponse"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/files/{id}/requeue": {
+      "post": {
+        "tags": ["Library"],
+        "operationId": "requeueFile",
+        "summary": "Queue the current file version for reconsideration",
+        "description": "Wait until retentionUntil is zero and the file advertises requeue. Reaching the expiry date alone does not prove that backup cleanup succeeded.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Id"},
+          {"$ref": "#/components/parameters/CommandKey"},
+          {"$ref": "#/components/parameters/Revision"}
+        ],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Empty"}}}},
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/FileUpdatedResponse"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/files/batch": {
+      "post": {
+        "tags": ["Library"],
+        "operationId": "updateFiles",
+        "summary": "Stop or requeue an explicit selection of files",
+        "description": "Selections carry individual revisions. Inspect each returned item in request order. An HTTP 200 can contain both accepted and rejected selections.",
+        "parameters": [{"$ref": "#/components/parameters/CommandKey"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BatchRequest"}}}},
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BatchUpdatedResponse"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/files/{id}/deletion": {
+      "post": {
+        "tags": ["Maintenance"],
+        "operationId": "previewDeletion",
+        "summary": "Inspect the exact scope of an irreversible deletion",
+        "description": "Requires controlled publication and paused processing. Inspect every returned item before prompting the operator. The one-use confirmation expires in five minutes. The monitor stores no replayable receipt for this preview. Hashing large files can take minutes.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Id"},
+          {"$ref": "#/components/parameters/CommandKey"},
+          {"$ref": "#/components/parameters/Revision"}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeletionRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Success"},
+                    {
+                      "type": "object",
+                      "properties": {
+                        "output": {"type": "string", "const": "deletion_preview"},
+                        "data": {"$ref": "#/components/schemas/DeleteScope"}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/files/{id}/delete": {
+      "post": {
+        "tags": ["Maintenance"],
+        "operationId": "confirmDeletion",
+        "summary": "Permanently remove exactly the confirmed selection",
+        "description": "Send the preview resultId, confirmation and quoted file revision after explicit confirmation. The monitor rechecks storage, identities and selection. A lost response can be recovered through /commands/{id}. Removed sources leave conversion history visible.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Id"},
+          {"$ref": "#/components/parameters/CommandKey"},
+          {"$ref": "#/components/parameters/Revision"}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeleteRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RemovedResponse"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/results/{id}/replace": {
+      "post": {
+        "tags": ["Maintenance"],
+        "operationId": "replaceFromResult",
+        "summary": "Request source replacement from a verified adjacent result",
+        "description": "Use an eligible successful result ID and its file revision. With controlled publication and automatic processing paused, the local worker independently verifies a private copy before replacing the source. The adjacent result remains intact.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Id"},
+          {"$ref": "#/components/parameters/CommandKey"},
+          {"$ref": "#/components/parameters/Revision"}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/FileReference"}}}
+        },
+        "responses": {
+          "202": {
+            "description": "Request accepted. Follow the returned job ID or IDs in /jobs.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReplacementRequestedResponse"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/publications/{id}/rollback": {
+      "post": {
+        "tags": ["Maintenance"],
+        "operationId": "rollbackPublication",
+        "summary": "Restore the retained original for a replacement",
+        "description": "Use the replacement result ID and current file revision. Requires controlled publication, paused processing and a valid unexpired backup. Recovery can take minutes. Check the command receipt after a lost response.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Id"},
+          {"$ref": "#/components/parameters/CommandKey"},
+          {"$ref": "#/components/parameters/Revision"}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/FileReference"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RollbackCompleteResponse"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/jobs": {
+      "get": {
+        "tags": ["Activity"],
+        "operationId": "listJobs",
+        "summary": "List scans, probes and transcodes",
+        "description": "Search path, job ID, reason and kind.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Search"},
+          {"$ref": "#/components/parameters/Cursor"},
+          {"$ref": "#/components/parameters/Limit"},
+          {"$ref": "#/components/parameters/TimeSort"},
+          {"$ref": "#/components/parameters/JobStatus"},
+          {"$ref": "#/components/parameters/Worker"}
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Success"},
+                    {
+                      "type": "object",
+                      "properties": {
+                        "output": {"type": "string", "const": "jobs"},
+                        "data": {"$ref": "#/components/schemas/JobPage"}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/jobs/{id}": {
+      "get": {
+        "tags": ["Activity"],
+        "operationId": "getJob",
+        "summary": "Read a job and its current revision",
+        "parameters": [{"$ref": "#/components/parameters/Id"}],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Success"},
+                    {
+                      "type": "object",
+                      "properties": {"output": {"type": "string", "const": "job"}, "data": {"$ref": "#/components/schemas/Job"}}
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/jobs/{id}/attempts": {
+      "get": {
+        "tags": ["Activity"],
+        "operationId": "listJobAttempts",
+        "summary": "Browse execution attempts for one job",
+        "description": "Each attempt has a display ID and worker assignment. Results do not include execution leases.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Id"},
+          {"$ref": "#/components/parameters/Cursor"},
+          {"$ref": "#/components/parameters/Limit"},
+          {"$ref": "#/components/parameters/TimeSort"}
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Success"},
+                    {
+                      "type": "object",
+                      "properties": {
+                        "output": {"type": "string", "const": "attempts"},
+                        "data": {"$ref": "#/components/schemas/AttemptPage"}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/jobs/{id}/priority": {
+      "put": {
+        "tags": ["Activity"],
+        "operationId": "setJobPriority",
+        "summary": "Change the priority of one eligible transcode",
+        "description": "Read the job and confirm canPrioritize before submitting the quoted job revision. This affects one pending or waiting job and leaves the profile unchanged.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Id"},
+          {"$ref": "#/components/parameters/CommandKey"},
+          {"$ref": "#/components/parameters/Revision"}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PriorityRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PriorityUpdatedResponse"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/results": {
+      "get": {
+        "tags": ["Activity"],
+        "operationId": "listResults",
+        "summary": "Browse conversion history",
+        "description": "Search catalog path, output path and profile ID. Results include removed and reversed entries.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Search"},
+          {"$ref": "#/components/parameters/Cursor"},
+          {"$ref": "#/components/parameters/Limit"},
+          {"$ref": "#/components/parameters/TimeSort"},
+          {"$ref": "#/components/parameters/ResultStatus"}
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Success"},
+                    {
+                      "type": "object",
+                      "properties": {
+                        "output": {"type": "string", "const": "results"},
+                        "data": {"$ref": "#/components/schemas/ResultPage"}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/logs": {
+      "get": {
+        "tags": ["Activity"],
+        "operationId": "listLogs",
+        "summary": "Browse monitor events",
+        "description": "Search event code, subject and root ID.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Search"},
+          {"$ref": "#/components/parameters/Cursor"},
+          {"$ref": "#/components/parameters/Limit"},
+          {"$ref": "#/components/parameters/TimeSort"},
+          {"$ref": "#/components/parameters/LogLevel"}
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {"$ref": "#/components/schemas/Success"},
+                    {
+                      "type": "object",
+                      "properties": {
+                        "output": {"type": "string", "const": "logs"},
+                        "data": {"$ref": "#/components/schemas/LogPage"}
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/commands/{id}": {
+      "get": {
+        "tags": ["Monitor"],
+        "operationId": "getCommandReceipt",
+        "summary": "Recover a command response after a lost connection",
+        "description": "Use the digest of the original command key within 24 hours. A settled command returns its original status and envelope, including failures, with Squeezarr-Receipt: settled. Without that header, 409 command_pending indicates an unfinished command and 404 not_found indicates a missing or expired receipt. On lookup errors retain the key and retry the read. Authentication requests and previews do not produce receipts.",
+        "parameters": [{"$ref": "#/components/parameters/ReceiptId"}],
+        "responses": {
+          "200": {"$ref": "#/components/responses/CompletedReceipt"},
+          "202": {"$ref": "#/components/responses/AcceptedReceipt"},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "422": {"$ref": "#/components/responses/InvalidPolicy"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/commands/receipt": {
+      "get": {
+        "tags": ["Monitor"],
+        "operationId": "getCommandReceiptByKey",
+        "summary": "Recover a command response using the original key",
+        "description": "Use the original command key within 24 hours. A settled command returns its original status and envelope, including failures, with Squeezarr-Receipt: settled. Without that header, 409 command_pending indicates an unfinished command and 404 not_found indicates a missing or expired receipt. On lookup errors retain the key and retry the read. Authentication requests and previews do not produce receipts.",
+        "parameters": [{"$ref": "#/components/parameters/ReceiptKey"}],
+        "responses": {
+          "200": {"$ref": "#/components/responses/CompletedReceipt"},
+          "202": {"$ref": "#/components/responses/AcceptedReceipt"},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "422": {"$ref": "#/components/responses/InvalidPolicy"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "sessionBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Opaque token from /auth/login. Required on protected routes unless the monitor explicitly reports passwordless mode. Sessions expire after 12 hours, logout or monitor restart."
+      }
+    },
+    "parameters": {
+      "Id": {
+        "in": "path",
+        "name": "id",
+        "required": true,
+        "description": "Identifier of the resource named in the path.",
+        "schema": {"$ref": "#/components/schemas/Identifier"}
+      },
+      "ReceiptId": {
+        "in": "path",
+        "name": "id",
+        "required": true,
+        "description": "Lowercase hexadecimal SHA-256 digest of the original Idempotency-Key. Never send a bearer token or the raw key in a URL.",
+        "schema": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+      },
+      "CommandKey": {
+        "in": "header",
+        "name": "Idempotency-Key",
+        "required": true,
+        "description": "Fresh random key per command (8 to 128 bytes). Receipts last 24 hours from admission. Reusing a key requires the same method, request URI, If-Match and trimmed JSON bytes. Deletion previews require a key but never store a receipt.",
+        "schema": {"type": "string", "minLength": 8, "maxLength": 128}
+      },
+      "Revision": {
+        "in": "header",
+        "name": "If-Match",
+        "required": true,
+        "description": "Quoted current revision of the selected job on PUT /jobs/{id}/priority, settings on PUT /settings or affected file for file and result commands. Wildcards are invalid.",
+        "schema": {"type": "string", "pattern": "^\"[1-9][0-9]*\"$", "examples": ["\"7\""]}
+      },
+      "Search": {
+        "in": "query",
+        "name": "q",
+        "required": false,
+        "description": "Case-insensitive substring search, up to 256 UTF-8 bytes.",
+        "schema": {"type": "string", "maxLength": 256}
+      },
+      "Cursor": {
+        "in": "query",
+        "name": "cursor",
+        "required": false,
+        "description": "Pass the previous nextCursor unchanged.",
+        "schema": {"$ref": "#/components/schemas/Cursor"}
+      },
+      "Limit": {
+        "in": "query",
+        "name": "limit",
+        "required": false,
+        "description": "Maximum page size.",
+        "schema": {"$ref": "#/components/schemas/Limit"}
+      },
+      "TimeSort": {
+        "in": "query",
+        "name": "sort",
+        "required": false,
+        "description": "Sort direction with a stable ID tie-break.",
+        "schema": {"type": "string", "enum": ["newest", "oldest"], "default": "newest"}
+      },
+      "FileSort": {
+        "in": "query",
+        "name": "sort",
+        "required": false,
+        "description": "Sort direction with a stable ID tie-break.",
+        "schema": {"type": "string", "enum": ["newest", "oldest", "name", "size"], "default": "newest"}
+      },
+      "FileStatus": {
+        "in": "query",
+        "name": "status",
+        "required": false,
+        "description": "Queue groups pending and queued. Done groups transcoded and replaced.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "all", "pending", "queued", "processing", "transcoded", "replaced", "failed", "rejected", "stopped",
+            "ignored", "queue", "done"
+          ],
+          "default": "all"
+        }
+      },
+      "JobStatus": {
+        "in": "query",
+        "name": "status",
+        "required": false,
+        "description": "Current job status.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "all", "pending", "running", "held", "waiting", "succeeded", "failed", "cancelled", "superseded",
+            "rejected"
+          ],
+          "default": "all"
+        }
+      },
+      "ResultStatus": {
+        "in": "query",
+        "name": "status",
+        "required": false,
+        "description": "Conversion outcome, including historical imports.",
+        "schema": {"type": "string", "enum": ["all", "transcoded", "replaced", "rejected", "failed"], "default": "all"}
+      },
+      "LogLevel": {
+        "in": "query",
+        "name": "status",
+        "required": false,
+        "description": "Event level.",
+        "schema": {"type": "string", "enum": ["all", "info", "warn", "error"], "default": "all"}
+      },
+      "Worker": {
+        "in": "query",
+        "name": "workerId",
+        "required": false,
+        "description": "Worker assigned to the job.",
+        "schema": {"type": "string", "maxLength": 256}
+      },
+      "Root": {
+        "in": "query",
+        "name": "rootId",
+        "required": false,
+        "description": "Exact root ID.",
+        "schema": {"type": "string", "maxLength": 256}
+      },
+      "Codec": {
+        "in": "query",
+        "name": "codec",
+        "required": false,
+        "description": "Source video codec.",
+        "schema": {"type": "string", "maxLength": 256}
+      },
+      "Profile": {
+        "in": "query",
+        "name": "profileId",
+        "required": false,
+        "description": "Files with any job for this profile.",
+        "schema": {"type": "string", "maxLength": 256}
+      },
+      "ReceiptKey": {
+        "in": "header",
+        "name": "Idempotency-Key",
+        "required": true,
+        "description": "Use the original Idempotency-Key in this header to retrieve a receipt. The key never appears in the URL.",
+        "schema": {"type": "string", "minLength": 8, "maxLength": 128}
+      }
+    },
+    "headers": {
+      "ReceiptStatus": {
+        "description": "Present only on GET /commands/receipt and GET /commands/{id} when returning a recorded command outcome, including non-2xx responses. Failed lookups never send this header.",
+        "schema": {"type": "string", "const": "settled"}
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "headers": {"Squeezarr-Receipt": {"$ref": "#/components/headers/ReceiptStatus"}},
+        "description": "Malformed body, revision, filters, cursor or command key.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {"$ref": "#/components/schemas/Failure"},
+                {
+                  "type": "object",
+                  "properties": {"output": {"type": "string", "enum": ["invalid_request", "invalid_idempotency_key"]}}
+                }
+              ]
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "A session is missing or expired, or the login password is invalid.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {"$ref": "#/components/schemas/Failure"},
+                {
+                  "type": "object",
+                  "properties": {"output": {"type": "string", "enum": ["unauthorized", "invalid_password"]}}
+                }
+              ]
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "The browser request failed the origin check.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {"$ref": "#/components/schemas/Failure"},
+                {"type": "object", "properties": {"output": {"type": "string", "enum": ["origin_denied"]}}}
+              ]
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "headers": {"Squeezarr-Receipt": {"$ref": "#/components/headers/ReceiptStatus"}},
+        "description": "The requested resource or receipt is unavailable.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {"$ref": "#/components/schemas/Failure"},
+                {"type": "object", "properties": {"output": {"type": "string", "enum": ["not_found"]}}}
+              ]
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "headers": {"Squeezarr-Receipt": {"$ref": "#/components/headers/ReceiptStatus"}},
+        "description": "Refresh state before issuing another command. Check for revision or key conflicts, expired confirmations, storage holds or review-only mode. A receipt lookup returns command_pending while the original request is unresolved.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {"$ref": "#/components/schemas/Failure"},
+                {
+                  "type": "object",
+                  "properties": {
+                    "output": {
+                      "type": "string",
+                      "enum": [
+                        "status_conflict", "settings_conflict", "storage_held", "operation_unsettled", "review_only",
+                        "command_pending"
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "TooLarge": {
+        "description": "The request exceeded 1 MiB.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {"$ref": "#/components/schemas/Failure"},
+                {"type": "object", "properties": {"output": {"type": "string", "enum": ["body_too_large"]}}}
+              ]
+            }
+          }
+        }
+      },
+      "UnsupportedMediaType": {
+        "description": "Send application/json.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {"$ref": "#/components/schemas/Failure"},
+                {"type": "object", "properties": {"output": {"type": "string", "enum": ["json_required"]}}}
+              ]
+            }
+          }
+        }
+      },
+      "InvalidPolicy": {
+        "headers": {"Squeezarr-Receipt": {"$ref": "#/components/headers/ReceiptStatus"}},
+        "description": "The settings or profile failed validation.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {"$ref": "#/components/schemas/Failure"},
+                {
+                  "type": "object",
+                  "properties": {"output": {"type": "string", "enum": ["invalid_settings", "invalid_profile"]}}
+                }
+              ]
+            }
+          }
+        }
+      },
+      "RateLimited": {
+        "description": "Login or operation concurrency limit reached. Login failures can trigger Retry-After.",
+        "headers": {"Retry-After": {"description": "Delay in seconds.", "schema": {"type": "integer", "const": 900}}},
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {"$ref": "#/components/schemas/Failure"},
+                {"type": "object", "properties": {"output": {"type": "string", "enum": ["too_many_attempts"]}}}
+              ]
+            }
+          }
+        }
+      },
+      "InternalError": {
+        "headers": {"Squeezarr-Receipt": {"$ref": "#/components/headers/ReceiptStatus"}},
+        "description": "Unexpected monitor error.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {"$ref": "#/components/schemas/Failure"},
+                {"type": "object", "properties": {"output": {"type": "string", "enum": ["internal_error"]}}}
+              ]
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "headers": {"Squeezarr-Receipt": {"$ref": "#/components/headers/ReceiptStatus"}},
+        "description": "The monitor is unready, a deadline elapsed or the command receipt could not be finalized. Check state before issuing a new command.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {"$ref": "#/components/schemas/Failure"},
+                {
+                  "type": "object",
+                  "properties": {"output": {"type": "string", "enum": ["not_ready", "request_timeout", "operation_unsettled"]}}
+                }
+              ]
+            }
+          }
+        }
+      },
+      "CompletedReceipt": {
+        "headers": {"Squeezarr-Receipt": {"$ref": "#/components/headers/ReceiptStatus"}},
+        "description": "Original command status and response envelope.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "oneOf": [
+                {"$ref": "#/components/schemas/ProcessingUpdatedResponse"},
+                {"$ref": "#/components/schemas/WorkerUpdatedResponse"},
+                {"$ref": "#/components/schemas/RootCheckedResponse"},
+                {"$ref": "#/components/schemas/SettingsSavedResponse"},
+                {"$ref": "#/components/schemas/FileUpdatedResponse"},
+                {"$ref": "#/components/schemas/BatchUpdatedResponse"},
+                {"$ref": "#/components/schemas/RemovedResponse"},
+                {"$ref": "#/components/schemas/RollbackCompleteResponse"},
+                {"$ref": "#/components/schemas/PriorityUpdatedResponse"}
+              ]
+            }
+          }
+        }
+      },
+      "AcceptedReceipt": {
+        "headers": {"Squeezarr-Receipt": {"$ref": "#/components/headers/ReceiptStatus"}},
+        "description": "Original command status and response envelope.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "oneOf": [
+                {"$ref": "#/components/schemas/ScanRequestedResponse"},
+                {"$ref": "#/components/schemas/ReplacementRequestedResponse"}
+              ]
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Success": {
+        "type": "object",
+        "required": ["success", "output", "data"],
+        "properties": {
+          "success": {"type": "boolean", "const": true},
+          "output": {"type": "string", "description": "Stable operation code."},
+          "data": {"description": "The operation payload, or null for commands with no result."}
+        }
+      },
+      "Failure": {
+        "type": "object",
+        "required": ["success", "output", "data"],
+        "properties": {
+          "success": {"type": "boolean", "const": false},
+          "output": {
+            "type": "string",
+            "enum": [
+              "invalid_request", "invalid_idempotency_key", "unauthorized", "invalid_password", "origin_denied",
+              "not_found", "status_conflict", "settings_conflict", "storage_held", "operation_unsettled",
+              "body_too_large", "json_required", "invalid_settings", "invalid_profile", "too_many_attempts",
+              "internal_error", "not_ready", "request_timeout", "review_only", "command_pending"
+            ]
+          },
+          "data": {"type": "null"}
+        },
+        "examples": [{"success": false, "output": "status_conflict", "data": null}]
+      },
+      "Empty": {"type": "object", "additionalProperties": false, "properties": {}},
+      "Identifier": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Opaque resource identifier. Encode as a single path segment."
+      },
+      "Timestamp": {
+        "type": "integer",
+        "format": "int64",
+        "minimum": 0,
+        "description": "Unix time in milliseconds. Zero indicates an event that has not occurred or a time that is unavailable."
+      },
+      "Bytes": {
+        "type": "string",
+        "pattern": "^[0-9]+$",
+        "description": "Non-negative byte count encoded as a decimal string. Use integer arithmetic to preserve precision.",
+        "examples": ["0", "1099511627776", "1125899906842624"]
+      },
+      "Revision": {
+        "type": "integer",
+        "format": "int64",
+        "minimum": 1,
+        "description": "Current resource version. Send as a quoted decimal in If-Match when required."
+      },
+      "Reason": {"type": "string", "description": "Machine-readable reason, empty when absent. Display unknown codes safely."},
+      "Session": {
+        "type": "object",
+        "required": ["passwordless", "authenticated"],
+        "properties": {
+          "passwordless": {"type": "boolean"},
+          "authenticated": {"type": "boolean"},
+          "expiresAt": {"$ref": "#/components/schemas/Timestamp"}
+        },
+        "examples": [{"passwordless": false, "authenticated": false}, {"passwordless": true, "authenticated": true}]
+      },
+      "Login": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["password"],
+        "properties": {
+          "password": {
+            "type": "string",
+            "format": "password",
+            "writeOnly": true,
+            "description": "Administrative password. Never include in URLs or diagnostic logs."
+          }
+        }
+      },
+      "LoginResult": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["passwordless", "authenticated", "expiresAt", "token"],
+            "properties": {
+              "passwordless": {"type": "boolean", "const": false},
+              "authenticated": {"type": "boolean", "const": true},
+              "expiresAt": {"$ref": "#/components/schemas/Timestamp"},
+              "token": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Opaque session token returned only on successful password login."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["passwordless", "authenticated"],
+            "properties": {"passwordless": {"type": "boolean", "const": true}, "authenticated": {"type": "boolean", "const": true}}
+          }
+        ]
+      },
+      "Pause": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["paused"],
+        "properties": {"paused": {"type": "boolean"}}
+      },
+      "ScanRequest": {
+        "type": "object",
+        "description": "Coalesced requests may return an existing scan job ID.",
+        "required": ["jobIds"],
+        "properties": {"jobIds": {"type": "array", "items": {"$ref": "#/components/schemas/Identifier"}}}
+      },
+      "Root": {
+        "type": "object",
+        "required": ["id", "name", "path", "status", "reason", "checkedAt", "availableBytes", "files"],
+        "properties": {
+          "id": {"$ref": "#/components/schemas/Identifier"},
+          "name": {"type": "string"},
+          "path": {"type": "string", "description": "Virtual library prefix used by profile path rules."},
+          "status": {"type": "string", "enum": ["unchecked", "healthy", "held", "recovering"]},
+          "reason": {"$ref": "#/components/schemas/Reason"},
+          "checkedAt": {"$ref": "#/components/schemas/Timestamp"},
+          "availableBytes": {"$ref": "#/components/schemas/Bytes"},
+          "files": {"type": "integer", "minimum": 0}
+        }
+      },
+      "Capabilities": {
+        "type": "object",
+        "required": ["landlockAbi", "ffmpegVersion", "ffprobeVersion", "encoders", "hardwareStatus"],
+        "properties": {
+          "landlockAbi": {"type": "integer", "minimum": 0},
+          "ffmpegVersion": {"type": "string"},
+          "ffprobeVersion": {"type": "string"},
+          "encoders": {"type": ["array", "null"], "items": {"type": "string"}},
+          "hardwareStatus": {
+            "type": "string",
+            "description": "device_access_blocked indicates GPU devices are isolated by the worker sandbox. An empty value indicates no hardware policy report."
+          }
+        }
+      },
+      "Worker": {
+        "type": "object",
+        "required": [
+          "id", "name", "status", "paused", "version", "lastSeen", "capabilities", "slots", "busy", "platform",
+          "architecture", "hostname", "cores", "load", "uptimeSeconds", "connectedAt", "cpuPercent", "memoryBytes",
+          "memoryLimitBytes", "availableBytes", "gpuAvailable", "gpuPercent", "gpuMemoryBytes", "gpuMemoryLimitBytes",
+          "scratchRecovery", "recoveredScratch", "unresolvedScratch"
+        ],
+        "properties": {
+          "id": {"$ref": "#/components/schemas/Identifier"},
+          "name": {"type": "string"},
+          "status": {"type": "string", "enum": ["checking", "idle", "busy", "unavailable"]},
+          "paused": {"type": "boolean"},
+          "version": {"type": "string"},
+          "lastSeen": {"$ref": "#/components/schemas/Timestamp"},
+          "capabilities": {"$ref": "#/components/schemas/Capabilities"},
+          "slots": {"type": "integer", "minimum": 0},
+          "busy": {"type": "integer", "minimum": 0},
+          "platform": {"type": "string"},
+          "architecture": {"type": "string"},
+          "hostname": {"type": "string"},
+          "cores": {"type": "integer", "minimum": 0},
+          "load": {"type": ["number", "null"], "minimum": 0, "description": "One-minute host load when available."},
+          "uptimeSeconds": {"type": "integer", "minimum": 0},
+          "connectedAt": {"$ref": "#/components/schemas/Timestamp"},
+          "cpuPercent": {
+            "type": "number",
+            "minimum": 0,
+            "description": "One fully utilized core is 100 percent. Samples can exceed 100 on multicore systems."
+          },
+          "memoryBytes": {"$ref": "#/components/schemas/Bytes"},
+          "memoryLimitBytes": {"$ref": "#/components/schemas/Bytes", "description": "Zero for an unknown or unlimited memory limit."},
+          "availableBytes": {"$ref": "#/components/schemas/Bytes", "description": "Free scratch disk space."},
+          "gpuAvailable": {"type": "boolean"},
+          "gpuPercent": {"type": ["number", "null"], "minimum": 0},
+          "gpuMemoryBytes": {"anyOf": [{"$ref": "#/components/schemas/Bytes"}, {"type": "null"}]},
+          "gpuMemoryLimitBytes": {"anyOf": [{"$ref": "#/components/schemas/Bytes"}, {"type": "null"}]},
+          "scratchRecovery": {"type": "boolean"},
+          "recoveredScratch": {"type": "integer", "minimum": 0},
+          "unresolvedScratch": {"type": "integer", "minimum": 0, "description": "Scratch files requiring operator review."}
+        }
+      },
+      "System": {
+        "type": "object",
+        "required": [
+          "version", "publication", "retentionDays", "paused", "roots", "workers", "counts", "bytes", "savedBytes",
+          "originalBytes", "retainedBytes", "adjacentBytes", "activeJobs", "reviewOnly", "changeBytes", "replacements"
+        ],
+        "properties": {
+          "version": {"type": "string"},
+          "publication": {
+            "type": "string",
+            "enum": ["disabled", "adjacent", "controlled"],
+            "description": "Disabled blocks publication. Adjacent permits separate outputs. Controlled also permits explicit source replacement and removal."
+          },
+          "retentionDays": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3650,
+            "description": "Replacement backup retention in days. Zero disables retention."
+          },
+          "paused": {"type": "boolean"},
+          "roots": {"type": "array", "items": {"$ref": "#/components/schemas/Root"}},
+          "workers": {"type": "array", "items": {"$ref": "#/components/schemas/Worker"}},
+          "counts": {
+            "type": "object",
+            "additionalProperties": {"type": "integer", "minimum": 0},
+            "description": "Current source counts keyed by file status. Missing statuses count as zero.",
+            "required": ["total"],
+            "properties": {"total": {"type": "integer", "minimum": 0}},
+            "examples": [{"total": 7, "pending": 1, "processing": 1, "transcoded": 5}]
+          },
+          "bytes": {"$ref": "#/components/schemas/Bytes", "description": "Current size of catalogued sources."},
+          "savedBytes": {
+            "type": "string",
+            "pattern": "^-?[0-9]+$",
+            "description": "Verified savings from settled publications after backup cleanup. Excludes imported history. Negative when outputs are larger."
+          },
+          "changeBytes": {
+            "type": "string",
+            "pattern": "^-?[0-9]+$",
+            "description": "Estimated original bytes minus current bytes, including imported and retained replacements. Positive when the library shrank."
+          },
+          "replacements": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Replacement results still in effect, including multiple replacements of one source."
+          },
+          "originalBytes": {"$ref": "#/components/schemas/Bytes", "description": "Estimated library size before active replacements."},
+          "retainedBytes": {
+            "$ref": "#/components/schemas/Bytes",
+            "description": "Space occupied by retained or unsettled replacement originals."
+          },
+          "adjacentBytes": {
+            "$ref": "#/components/schemas/Bytes",
+            "description": "Space occupied by separate outputs, including retained rejected files."
+          },
+          "activeJobs": {"type": "integer", "minimum": 0, "description": "All unfinished jobs, including waiting and held jobs."},
+          "reviewOnly": {
+            "type": "boolean",
+            "description": "Imported or restored data is open for inspection. Changes, scans, processing and media maintenance are disabled."
+          }
+        }
+      },
+      "RuleValues": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,48}$"}, "maxItems": 128},
+      "PathPattern": {
+        "type": "string",
+        "maxLength": 500,
+        "description": "Go regular expression against the virtual path. The empty string disables this condition."
+      },
+      "Rules": {
+        "type": "object",
+        "description": "All conditions must hold. List entries are alternatives. Zero or omitted numeric bounds are open. Savings are evaluated after encoding.",
+        "additionalProperties": false,
+        "properties": {
+          "excludePattern": {"$ref": "#/components/schemas/PathPattern"},
+          "containers": {"$ref": "#/components/schemas/RuleValues"},
+          "videoCodecs": {"$ref": "#/components/schemas/RuleValues"},
+          "excludeVideoCodecs": {"$ref": "#/components/schemas/RuleValues"},
+          "audioCodecs": {"$ref": "#/components/schemas/RuleValues"},
+          "colors": {"type": "array", "items": {"type": "string", "enum": ["sdr", "hdr", "unknown"]}, "maxItems": 4},
+          "bitDepths": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 64}, "maxItems": 32},
+          "minWidth": {"type": "integer", "minimum": 0},
+          "maxWidth": {"type": "integer", "minimum": 0},
+          "minHeight": {"type": "integer", "minimum": 0},
+          "maxHeight": {"type": "integer", "minimum": 0},
+          "minBitrate": {"type": "integer", "minimum": 0},
+          "maxBitrate": {"type": "integer", "minimum": 0},
+          "minDurationMs": {"type": "integer", "minimum": 0},
+          "maxDurationMs": {"type": "integer", "minimum": 0},
+          "minBytes": {"$ref": "#/components/schemas/Bytes"},
+          "maxBytes": {"$ref": "#/components/schemas/Bytes"},
+          "languages": {"$ref": "#/components/schemas/RuleValues"},
+          "hasSubtitles": {"type": "boolean"},
+          "subtitleLanguages": {"$ref": "#/components/schemas/RuleValues"},
+          "forcedSubtitles": {"type": "boolean"},
+          "allowUnknown": {"type": "boolean"},
+          "minSavingsBytes": {"$ref": "#/components/schemas/Bytes"},
+          "minSavingsPercent": {"type": "number", "minimum": 0, "maximum": 100}
+        }
+      },
+      "Extensions": {"type": "array", "items": {"type": "string", "pattern": "^\\.?[a-zA-Z0-9]{1,16}$"}, "maxItems": 128},
+      "Flags": {
+        "type": "string",
+        "maxLength": 1000,
+        "description": "Validated FFmpeg options only. Paths and executable names are managed by the monitor."
+      },
+      "Profile": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Rules run by ascending priority and creation time. Conflicting overwrite profiles cannot both claim a source.",
+        "required": [
+          "id", "name", "enabled", "isDefault", "priority", "createdAt", "fileExtensions", "matchPattern",
+          "requireSdrH264", "flags", "outputMode", "prefix", "suffix", "outputExtension", "filters", "deleteOnReject",
+          "rules"
+        ],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,100}$"},
+          "name": {"type": "string", "minLength": 1, "maxLength": 200},
+          "enabled": {"type": "boolean"},
+          "isDefault": {
+            "type": "boolean",
+            "description": "Only built-in profiles may set this flag. Only their enabled state is editable."
+          },
+          "priority": {"type": "integer", "minimum": 0, "maximum": 999},
+          "createdAt": {"$ref": "#/components/schemas/Timestamp"},
+          "fileExtensions": {"$ref": "#/components/schemas/Extensions"},
+          "matchPattern": {"$ref": "#/components/schemas/PathPattern"},
+          "requireSdrH264": {
+            "type": "boolean",
+            "description": "Require confirmed SDR H.264 streams. Unknown or conflicting metadata cannot satisfy this condition."
+          },
+          "flags": {"$ref": "#/components/schemas/Flags"},
+          "fallbackFlags": {"$ref": "#/components/schemas/Flags"},
+          "outputMode": {"type": "string", "enum": ["adjacent", "overwrite"]},
+          "prefix": {"type": "string", "maxLength": 128},
+          "suffix": {"type": "string", "maxLength": 128},
+          "outputExtension": {
+            "type": "string",
+            "description": "Empty keeps the input extension. Supported values are mkv, mp4, mov, avi, flv, webm, wmv, ts and m2ts."
+          },
+          "filters": {
+            "type": "array",
+            "items": {"type": "string", "enum": ["accept-minimal-size", "same-file"]},
+            "uniqueItems": true,
+            "maxItems": 2
+          },
+          "deleteOnReject": {"type": "boolean", "description": "Discard a rejected output. The source remains intact."},
+          "rules": {"$ref": "#/components/schemas/Rules"}
+        }
+      },
+      "Settings": {
+        "type": "object",
+        "required": ["revision", "videoExtensions", "autoScanIntervalMinutes", "transcodeSettings"],
+        "properties": {
+          "revision": {"$ref": "#/components/schemas/Revision"},
+          "videoExtensions": {"$ref": "#/components/schemas/Extensions"},
+          "autoScanIntervalMinutes": {"type": "integer", "minimum": 0, "maximum": 1440, "description": "Zero turns off scheduled scans."},
+          "transcodeSettings": {
+            "type": "array",
+            "items": {"$ref": "#/components/schemas/Profile"},
+            "maxItems": 128,
+            "description": "Include each built-in and keep profile IDs unique."
+          }
+        }
+      },
+      "SettingsUpdate": {
+        "allOf": [{"$ref": "#/components/schemas/Settings"}],
+        "unevaluatedProperties": false,
+        "description": "Send the full settings snapshot without templates. The revision must match If-Match."
+      },
+      "SettingsView": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Settings"},
+          {
+            "type": "object",
+            "required": ["templates"],
+            "properties": {
+              "templates": {
+                "type": "array",
+                "items": {"$ref": "#/components/schemas/Profile"},
+                "readOnly": true,
+                "description": "Optional presets for explicit adoption. Some replace sources when enabled."
+              }
+            }
+          }
+        ]
+      },
+      "Limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+      "Cursor": {
+        "type": "string",
+        "maxLength": 16384,
+        "description": "Opaque continuation token, bound to the resource, filters and sort or preview profile and catalog version."
+      },
+      "PreviewRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["profile"],
+        "properties": {
+          "profile": {"$ref": "#/components/schemas/Profile"},
+          "limit": {"$ref": "#/components/schemas/Limit"},
+          "cursor": {"$ref": "#/components/schemas/Cursor"}
+        }
+      },
+      "PreviewItem": {
+        "type": "object",
+        "required": ["id", "path", "matched", "reasons"],
+        "properties": {
+          "id": {"$ref": "#/components/schemas/Identifier"},
+          "path": {"type": "string", "description": "Virtual file path including the root prefix."},
+          "matched": {"type": "boolean"},
+          "reasons": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "Decision": {
+        "type": "object",
+        "required": ["profileId", "matched", "reasons"],
+        "properties": {
+          "profileId": {"$ref": "#/components/schemas/Identifier"},
+          "matched": {"type": "boolean"},
+          "reasons": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "FileAction": {"type": "string", "enum": ["stop", "requeue"]},
+      "Selection": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "revision"],
+        "properties": {
+          "id": {"$ref": "#/components/schemas/Identifier", "maxLength": 128},
+          "revision": {"$ref": "#/components/schemas/Revision"}
+        }
+      },
+      "BatchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["action", "items"],
+        "properties": {
+          "action": {"$ref": "#/components/schemas/FileAction"},
+          "items": {
+            "type": "array",
+            "items": {"$ref": "#/components/schemas/Selection"},
+            "minItems": 1,
+            "maxItems": 200,
+            "description": "One selection per distinct file ID. Every item carries its own file revision."
+          }
+        },
+        "examples": [{"action": "stop", "items": [{"id": "file-a", "revision": 7}, {"id": "file-b", "revision": 4}]}]
+      },
+      "BatchResult": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "success", "output"],
+              "properties": {
+                "id": {"$ref": "#/components/schemas/Identifier"},
+                "success": {"type": "boolean"},
+                "output": {
+                  "type": "string",
+                  "enum": ["file_updated", "storage_held", "status_conflict", "not_found", "operation_unsettled"]
+                }
+              }
+            },
+            "minItems": 1,
+            "maxItems": 200
+          }
+        },
+        "examples": [
+          {
+            "items": [
+              {"id": "file-a", "success": true, "output": "file_updated"},
+              {"id": "file-b", "success": false, "output": "status_conflict"}
+            ]
+          }
+        ]
+      },
+      "File": {
+        "type": "object",
+        "required": [
+          "id", "rootId", "path", "status", "reason", "bytes", "addedAt", "revision", "codec", "width", "height",
+          "durationMs", "color", "actions", "retentionUntil"
+        ],
+        "properties": {
+          "id": {"$ref": "#/components/schemas/Identifier"},
+          "rootId": {"$ref": "#/components/schemas/Identifier"},
+          "path": {"type": "string", "description": "Source path relative to its root."},
+          "status": {
+            "type": "string",
+            "enum": ["pending", "queued", "processing", "transcoded", "replaced", "failed", "rejected", "stopped", "ignored"]
+          },
+          "reason": {"$ref": "#/components/schemas/Reason"},
+          "bytes": {"$ref": "#/components/schemas/Bytes"},
+          "addedAt": {"$ref": "#/components/schemas/Timestamp"},
+          "revision": {"$ref": "#/components/schemas/Revision"},
+          "codec": {"type": "string"},
+          "width": {"type": "integer", "minimum": 0},
+          "height": {"type": "integer", "minimum": 0},
+          "durationMs": {"type": "integer", "minimum": 0},
+          "color": {
+            "type": "string",
+            "enum": ["", "sdr", "hdr", "unknown", "conflict"],
+            "description": "An empty value indicates no projected color metadata."
+          },
+          "retentionUntil": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "Backup expiry in epoch milliseconds. Requeue remains blocked while this is positive, even after the scheduled expiry, until the monitor confirms cleanup."
+          },
+          "actions": {
+            "type": "array",
+            "items": {"$ref": "#/components/schemas/FileAction"},
+            "description": "Current queue controls. Recheck the file on a revision conflict."
+          }
+        }
+      },
+      "Job": {
+        "type": "object",
+        "required": [
+          "id", "rootId", "kind", "manual", "path", "status", "reason", "createdAt", "startedAt", "finishedAt",
+          "attempts", "progress", "workerId", "profileId", "profileName", "codec", "width", "height", "durationMs",
+          "bytes", "outputMode", "fps", "speed", "etaSeconds", "revision", "priority", "dueAt", "canPrioritize",
+          "stage"
+        ],
+        "properties": {
+          "id": {"$ref": "#/components/schemas/Identifier"},
+          "rootId": {"$ref": "#/components/schemas/Identifier"},
+          "kind": {"type": "string", "enum": ["scan", "probe", "transcode"]},
+          "manual": {"type": "boolean", "description": "An operator requested replacement from an adjacent output."},
+          "path": {"type": "string"},
+          "status": {
+            "type": "string",
+            "enum": ["pending", "running", "held", "waiting", "succeeded", "failed", "cancelled", "superseded", "rejected"]
+          },
+          "reason": {"$ref": "#/components/schemas/Reason"},
+          "createdAt": {"$ref": "#/components/schemas/Timestamp"},
+          "startedAt": {"$ref": "#/components/schemas/Timestamp"},
+          "finishedAt": {"$ref": "#/components/schemas/Timestamp"},
+          "attempts": {"type": "integer", "minimum": 0},
+          "progress": {
+            "type": ["number", "null"],
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Percent complete when measurable."
+          },
+          "workerId": {"type": "string"},
+          "profileId": {"type": "string"},
+          "profileName": {"type": "string"},
+          "codec": {"type": "string"},
+          "width": {"type": "integer", "minimum": 0},
+          "height": {"type": "integer", "minimum": 0},
+          "durationMs": {"type": "integer", "minimum": 0},
+          "bytes": {"$ref": "#/components/schemas/Bytes"},
+          "outputMode": {"type": "string", "enum": ["", "adjacent", "overwrite"]},
+          "fps": {"type": "number", "minimum": 0},
+          "speed": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Multiplier of real time. Zero indicates unavailable telemetry."
+          },
+          "etaSeconds": {"type": "integer", "minimum": 0},
+          "revision": {"$ref": "#/components/schemas/Revision"},
+          "priority": {
+            "anyOf": [{"$ref": "#/components/schemas/JobPriority"}, {"type": "null"}],
+            "description": "Unavailable for scans, probes, manual replacements and imported jobs."
+          },
+          "dueAt": {"$ref": "#/components/schemas/Timestamp", "description": "Earliest retry time. Zero when unset."},
+          "canPrioritize": {
+            "type": "boolean",
+            "description": "Only eligible pending and waiting transcodes may change priority. Review-only monitors reject all writes."
+          },
+          "stage": {
+            "type": "string",
+            "enum": ["", "inspecting", "encoding", "verifying", "publishing"],
+            "description": "Current processing step. Empty when no stage is reported."
+          }
+        }
+      },
+      "Attempt": {
+        "type": "object",
+        "required": ["id", "jobId", "workerId", "startedAt", "finishedAt", "outcome", "reason", "fallback"],
+        "properties": {
+          "id": {"$ref": "#/components/schemas/Identifier"},
+          "jobId": {"$ref": "#/components/schemas/Identifier"},
+          "workerId": {"type": "string"},
+          "startedAt": {"$ref": "#/components/schemas/Timestamp"},
+          "finishedAt": {"$ref": "#/components/schemas/Timestamp"},
+          "outcome": {"type": "string"},
+          "reason": {"$ref": "#/components/schemas/Reason"},
+          "fallback": {"type": "boolean"}
+        }
+      },
+      "Event": {
+        "type": "object",
+        "required": ["id", "level", "code", "rootId", "message", "createdAt"],
+        "properties": {
+          "id": {"$ref": "#/components/schemas/Identifier"},
+          "level": {"type": "string", "enum": ["info", "warn", "error"]},
+          "code": {"type": "string"},
+          "rootId": {"type": "string"},
+          "message": {"type": "string", "description": "Event subject or context, which can be an identifier."},
+          "createdAt": {"$ref": "#/components/schemas/Timestamp"}
+        }
+      },
+      "Stream": {
+        "type": "object",
+        "required": ["type", "codec", "language", "bitDepth", "transfer", "color"],
+        "properties": {
+          "type": {"type": "string"},
+          "codec": {"type": "string"},
+          "language": {"type": "string"},
+          "bitDepth": {"type": "integer", "minimum": 0},
+          "transfer": {"type": "string"},
+          "color": {"type": "string"}
+        }
+      },
+      "DetailsFacts": {
+        "type": "object",
+        "required": ["container", "bitDepth", "bitrate", "streams"],
+        "properties": {
+          "container": {"type": "string"},
+          "bitDepth": {"type": "integer", "minimum": 0},
+          "bitrate": {"type": "integer", "minimum": 0},
+          "streams": {"type": "array", "items": {"$ref": "#/components/schemas/Stream"}}
+        }
+      },
+      "Result": {
+        "type": "object",
+        "required": [
+          "id", "profileId", "status", "reason", "path", "originalBytes", "outputBytes", "recordedAt", "reversedAt",
+          "expiresAt", "removedAt", "canRollback", "canDelete", "canReplace"
+        ],
+        "properties": {
+          "id": {"$ref": "#/components/schemas/Identifier"},
+          "profileId": {"type": "string"},
+          "status": {
+            "type": "string",
+            "enum": ["transcoded", "replaced", "rejected", "failed"],
+            "description": "Historical imports can also contain failed conversions."
+          },
+          "reason": {"$ref": "#/components/schemas/Reason"},
+          "path": {"type": "string", "description": "Result path, empty when no output was retained."},
+          "originalBytes": {"$ref": "#/components/schemas/Bytes"},
+          "outputBytes": {"$ref": "#/components/schemas/Bytes"},
+          "recordedAt": {"$ref": "#/components/schemas/Timestamp"},
+          "reversedAt": {"$ref": "#/components/schemas/Timestamp"},
+          "expiresAt": {"$ref": "#/components/schemas/Timestamp"},
+          "removedAt": {"$ref": "#/components/schemas/Timestamp"},
+          "canRollback": {"type": "boolean"},
+          "canDelete": {"type": "boolean"},
+          "canReplace": {"type": "boolean"}
+        }
+      },
+      "Conversion": {
+        "description": "Historical result, including those for removed sources. Read current file details before offering maintenance actions.",
+        "allOf": [
+          {"$ref": "#/components/schemas/Result"},
+          {
+            "type": "object",
+            "required": ["fileId", "rootId", "sourcePath"],
+            "properties": {
+              "fileId": {"$ref": "#/components/schemas/Identifier"},
+              "rootId": {"$ref": "#/components/schemas/Identifier"},
+              "sourcePath": {"type": "string"}
+            }
+          }
+        ]
+      },
+      "Details": {
+        "type": "object",
+        "description": "Latest file projection. Facts appear after a successful probe. Actions are hints and are revalidated when requested.",
+        "required": ["file", "canDelete", "unsettled", "decisions", "results", "jobs", "attempts"],
+        "properties": {
+          "file": {"$ref": "#/components/schemas/File"},
+          "canDelete": {"type": "boolean"},
+          "unsettled": {
+            "type": "boolean",
+            "description": "Publication or removal is unresolved. Do not offer further maintenance actions."
+          },
+          "facts": {"$ref": "#/components/schemas/DetailsFacts"},
+          "decisions": {"type": "array", "items": {"$ref": "#/components/schemas/Decision"}},
+          "results": {"type": "array", "items": {"$ref": "#/components/schemas/Result"}, "maxItems": 50},
+          "nextCursor": {"$ref": "#/components/schemas/Cursor"},
+          "jobs": {"type": "array", "items": {"$ref": "#/components/schemas/Job"}, "maxItems": 50},
+          "attempts": {"type": "array", "items": {"$ref": "#/components/schemas/Attempt"}, "maxItems": 50}
+        }
+      },
+      "FileReference": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fileId"],
+        "properties": {"fileId": {"$ref": "#/components/schemas/Identifier"}}
+      },
+      "Replacement": {"type": "object", "required": ["jobId"], "properties": {"jobId": {"$ref": "#/components/schemas/Identifier"}}},
+      "RemovalTarget": {
+        "type": "string",
+        "maxLength": 128,
+        "description": "Use an empty string to select the source and all tracked adjacent outputs. A nonempty ID selects only that output. Always send this field explicitly."
+      },
+      "DeletionRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["resultId"],
+        "properties": {"resultId": {"$ref": "#/components/schemas/RemovalTarget"}}
+      },
+      "DeleteItem": {
+        "type": "object",
+        "required": ["role", "resultId", "path", "bytes"],
+        "properties": {
+          "role": {"type": "string", "enum": ["source", "output"]},
+          "resultId": {"type": "string", "description": "Empty for the source."},
+          "path": {"type": "string", "description": "Exact virtual path to display before confirmation."},
+          "bytes": {"$ref": "#/components/schemas/Bytes"}
+        }
+      },
+      "Confirmation": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "description": "One-use secret bound to this preview. Do not log or persist it."
+      },
+      "DeleteScope": {
+        "type": "object",
+        "required": ["fileId", "resultId", "revision", "confirmation", "expiresAt", "items"],
+        "properties": {
+          "fileId": {"$ref": "#/components/schemas/Identifier"},
+          "resultId": {"$ref": "#/components/schemas/RemovalTarget"},
+          "revision": {"$ref": "#/components/schemas/Revision"},
+          "confirmation": {"$ref": "#/components/schemas/Confirmation"},
+          "expiresAt": {"$ref": "#/components/schemas/Timestamp"},
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/DeleteItem"}, "minItems": 1}
+        }
+      },
+      "DeleteRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["resultId", "confirmation"],
+        "properties": {
+          "resultId": {"$ref": "#/components/schemas/RemovalTarget"},
+          "confirmation": {"$ref": "#/components/schemas/Confirmation"}
+        }
+      },
+      "Page": {
+        "type": "object",
+        "description": "Total matching rows across all pages. Absence of nextCursor marks the final page.",
+        "required": ["total"],
+        "properties": {"total": {"type": "integer", "minimum": 0}, "nextCursor": {"$ref": "#/components/schemas/Cursor"}}
+      },
+      "FilePage": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Page"},
+          {
+            "type": "object",
+            "required": ["items"],
+            "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/File"}, "maxItems": 200}}
+          }
+        ]
+      },
+      "JobPage": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Page"},
+          {
+            "type": "object",
+            "required": ["items"],
+            "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/Job"}, "maxItems": 200}}
+          }
+        ]
+      },
+      "ResultPage": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Page"},
+          {
+            "type": "object",
+            "required": ["items"],
+            "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/Conversion"}, "maxItems": 200}}
+          }
+        ]
+      },
+      "LogPage": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Page"},
+          {
+            "type": "object",
+            "required": ["items"],
+            "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/Event"}, "maxItems": 200}}
+          }
+        ]
+      },
+      "PreviewPage": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Page"},
+          {
+            "type": "object",
+            "required": ["items", "matched"],
+            "properties": {
+              "items": {"type": "array", "items": {"$ref": "#/components/schemas/PreviewItem"}, "maxItems": 200},
+              "matched": {"type": "integer", "minimum": 0, "description": "Matches across all pages."}
+            }
+          }
+        ]
+      },
+      "ProcessingUpdatedResponse": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Success"},
+          {
+            "type": "object",
+            "properties": {
+              "output": {"type": "string", "const": "processing_updated"},
+              "data": {"$ref": "#/components/schemas/Pause"}
+            }
+          }
+        ]
+      },
+      "WorkerUpdatedResponse": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Success"},
+          {
+            "type": "object",
+            "properties": {"output": {"type": "string", "const": "worker_updated"}, "data": {"$ref": "#/components/schemas/Pause"}}
+          }
+        ]
+      },
+      "RootCheckedResponse": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Success"},
+          {
+            "type": "object",
+            "properties": {"output": {"type": "string", "const": "root_checked"}, "data": {"$ref": "#/components/schemas/Root"}}
+          }
+        ]
+      },
+      "SettingsSavedResponse": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Success"},
+          {
+            "type": "object",
+            "properties": {
+              "output": {"type": "string", "const": "settings_saved"},
+              "data": {"$ref": "#/components/schemas/SettingsView"}
+            }
+          }
+        ]
+      },
+      "FileUpdatedResponse": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Success"},
+          {
+            "type": "object",
+            "properties": {"output": {"type": "string", "const": "file_updated"}, "data": {"type": "null"}}
+          }
+        ]
+      },
+      "BatchUpdatedResponse": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Success"},
+          {
+            "type": "object",
+            "properties": {
+              "output": {"type": "string", "const": "batch_updated"},
+              "data": {"$ref": "#/components/schemas/BatchResult"}
+            }
+          }
+        ]
+      },
+      "RemovedResponse": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Success"},
+          {
+            "type": "object",
+            "properties": {"output": {"type": "string", "const": "removed"}, "data": {"type": "null"}}
+          }
+        ]
+      },
+      "RollbackCompleteResponse": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Success"},
+          {
+            "type": "object",
+            "properties": {"output": {"type": "string", "const": "rollback_complete"}, "data": {"type": "null"}}
+          }
+        ]
+      },
+      "ScanRequestedResponse": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Success"},
+          {
+            "type": "object",
+            "properties": {
+              "output": {"type": "string", "const": "scan_requested"},
+              "data": {"$ref": "#/components/schemas/ScanRequest"}
+            }
+          }
+        ]
+      },
+      "ReplacementRequestedResponse": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Success"},
+          {
+            "type": "object",
+            "properties": {
+              "output": {"type": "string", "const": "replacement_requested"},
+              "data": {"$ref": "#/components/schemas/Replacement"}
+            }
+          }
+        ]
+      },
+      "JobPriority": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 999,
+        "description": "Lower values run first. Separate outputs for each source finish before its original can be replaced."
+      },
+      "PriorityRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["priority"],
+        "properties": {"priority": {"$ref": "#/components/schemas/JobPriority"}}
+      },
+      "PriorityUpdatedResponse": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Success"},
+          {
+            "type": "object",
+            "properties": {"output": {"type": "string", "const": "priority_updated"}, "data": {"$ref": "#/components/schemas/Job"}}
+          }
+        ]
+      },
+      "AttemptPage": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Page"},
+          {
+            "type": "object",
+            "required": ["items"],
+            "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/Attempt"}, "maxItems": 200}}
+          }
+        ]
+      }
+    }
+  }
+}

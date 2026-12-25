@@ -1,0 +1,10 @@
+ALTER TABLE jobs ADD COLUMN profile_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE publications ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX publications_review ON publications(file_id) WHERE needs_review AND settled_at=0;
+CREATE INDEX job_activity ON jobs(worker_id,created_at,id);
+CREATE INDEX job_file_history ON jobs(file_id,created_at,id);
+CREATE INDEX file_profiles ON jobs(file_id,profile_id);
+CREATE INDEX result_activity ON results(recorded_at,id);
+CREATE INDEX legacy_result_activity ON legacy_results(recorded_at,id);
+CREATE INDEX attempts_by_job ON attempts(job_id,started_at);
+CREATE INDEX files_by_codec ON files(codec,added_at,id);

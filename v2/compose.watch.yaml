@@ -1,0 +1,24 @@
+# Layer only over compose.yaml in an isolated development project. Go and
+# the exported client are compiled into the image, so edits need a rebuild.
+services:
+  monitor:
+    image: squeezarr-v2:dev
+    restart: "no"
+    develop:
+      watch:
+        - action: rebuild
+          path: ./cmd
+        - action: rebuild
+          path: ./internal
+        - action: rebuild
+          path: ./go.mod
+        - action: rebuild
+          path: ./go.sum
+        - action: rebuild
+          path: ./Containerfile
+        - action: rebuild
+          path: ./web
+          ignore:
+            - node_modules/
+            - dist/
+            - tests/

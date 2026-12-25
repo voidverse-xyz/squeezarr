@@ -1,0 +1,5 @@
+# The lab's /tmp tmpfs is 32 MiB, below the minimum worker reserve.
+services:
+  monitor:
+    environment:
+      SQUEEZARR_SCRATCH_DIR: /tmp

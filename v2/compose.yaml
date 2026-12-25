@@ -1,0 +1,45 @@
+# Standalone monitor. Starts paused with read-only access to an enrolled root.
+# For a disposable synthetic library use compose.lab.yaml and tests/soak/run.py.
+name: squeezarr-v2
+services:
+  monitor:
+    image: ${SQUEEZARR_IMAGE:-squeezarr-v2:local}
+    pull_policy: never
+    build:
+      context: .
+      dockerfile: Containerfile
+      args:
+        VERSION: ${SQUEEZARR_VERSION:-v2-dev}
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    stop_grace_period: 45s
+    pids_limit: 512
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=64m,mode=1777
+    ports:
+      - "127.0.0.1:${SQUEEZARR_HOST_PORT:-3010}:3000"
+    environment:
+      NODE_NAME: ${NODE_NAME:-monitor}
+      SQUEEZARR_PASSWORD: ${SQUEEZARR_PASSWORD:-}
+      SQUEEZARR_PASSWORDLESS: ${SQUEEZARR_PASSWORDLESS:-false}
+      SQUEEZARR_RUNNER_TOKEN: ${SQUEEZARR_RUNNER_TOKEN:?set an independent worker token}
+      SQUEEZARR_ROOT_MARKER: ${SQUEEZARR_ROOT_MARKER:?set the enrolled media marker}
+      SQUEEZARR_LOCAL_SLOTS: ${SQUEEZARR_LOCAL_SLOTS:-1}
+      SQUEEZARR_PUBLICATION: disabled
+      SQUEEZARR_RETENTION_DAYS: ${SQUEEZARR_RETENTION_DAYS:-0}
+    volumes:
+      - catalog:/config
+      - scratch:/scratch
+      - type: bind
+        source: ${SQUEEZARR_MEDIA_DIR:?select an enrolled test library}
+        target: /data
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  catalog: {}
+  scratch: {}

@@ -1,0 +1,70 @@
+# Verification guide
+
+See the [synthetic verification record](validation.md) for the latest results. Run from the v2 directory on an isolated Linux Docker engine. Use a dedicated local image tag and synthetic fixtures only. Never provide production environment files, media, catalog paths, ports or credentials. Run the stages in sequence on small hosts. Allow several GiB of free disk for image layers and compiler caches. The longer Python labs stop below 1,280 MiB of free space on the host root filesystem.
+
+## 1. Build and check
+
+```sh
+docker build -f Containerfile -t squeezarr-v2:lab .
+docker build -f Containerfile --target checks -t squeezarr-v2:checks .
+docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges squeezarr-v2:checks
+```
+
+The optional target checks Go formatting, runs vet, compiles the Go test packages with the race detector and checks TypeScript, Prettier, web tests and the production web build. The final command executes the compiled Go tests, including opt-in FFmpeg and sandbox tests, under the runtime UID. Check all 12 package results. A separate large offline rehearsal is opt-in because of its disk and memory cost.
+
+```sh
+docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+  -e SQUEEZARR_TEST_IMPORT_VOLUME=1 --entrypoint /checks/squeezarr-import.test \
+  squeezarr-v2:checks -test.v -test.run TestLargeOfflineRehearsal -test.timeout=10m
+```
+
+The offline rehearsal generates 50,000 historical results and output exclusions. The [browser scale test](../tests/browser/README.md) separately covers 250,000 jobs, an applied review copy and cursor navigation. Keep test binaries and browser tooling out of the release image.
+
+For an interactive development session, use an enrolled synthetic folder and the private environment described in the [operations guide](operations.md). The optional [watch overlay](../compose.watch.yaml) rebuilds the binary and web bundle when Go, frontend or build inputs change. Use a separate Compose project and an unused loopback port.
+
+```sh
+docker compose -p squeezarr-v2-dev -f compose.yaml -f compose.watch.yaml up --build --watch monitor
+```
+
+## 2. Exercise monitor and worker failures
+
+```sh
+python3 tests/soak/run.py
+python3 tests/soak/run.py --recovery
+python3 tests/soak/burst.py
+python3 tests/remote/run.py
+python3 tests/remote/run.py --fallback --crash
+```
+
+The monitor lab verifies the resolved configuration and volume identities before issuing commands. The recovery variant recreates only the monitor over the same disposable volumes. It requires the original SHA-256 after rollback, the restored file stopped and the displaced encode counted as retained.
+
+The [backlog exercise](../tests/soak/burst.py) queues 130 generated H.264 MKVs with an undersized scratch mount. It restores scratch while keeping the library read-only. Only the first encode may take an attempt. The test observes two automatic health checks, restores the writable bind to that same disposable volume and waits for the queue to drain. It checks every original digest and verifies the final scan and result counts.
+
+The [two-worker lab](../tests/remote/README.md) checks wrong-token rejection, independent read-only media mounts, a private spool per worker, assignment interruption and retry. Its internal Docker network has no published port. The crash variant also checks that a stale partial with valid ownership is retired and an unrelated object survives. A fallback must be configured explicitly.
+
+## 3. Test the UI and large catalogs
+
+Follow the [browser instructions](../tests/browser/README.md). The expected outcome is clean runs with both authentication modes, a paused catalog, rejected stale commands and no unrelated filesystem changes. A failed command lookup must keep the receipt pending until the server confirms a settlement. Browser tests use test-only credentials and deliberately avoid printing response bodies or saving traces.
+
+## 4. Monitor a sustained run
+
+```sh
+python3 tests/soak/run.py --minutes 150 --interval 120
+```
+
+The duration is a scheduling window. Cycles start at fixed offsets while the offset is inside that window. This example starts 75 cycles, with the last scheduled at minute 148. Every fifth cycle temporarily removes the marker and checks admission and recovery. Every seventh restarts the monitor. Each pass requires an unchanged source digest, exactly one new output, 75 decoded HEVC frames, a single successful attempt and no leaked running or failed jobs. Each line also reports disk headroom, resident memory and descriptor count.
+
+The harness chooses a random project name and tears down only that project's containers and volumes. If the host stops mid-run, inspect the exact project and its mount labels before cleaning up. Preserve unexpected artifacts for investigation. Avoid global cleanup.
+
+## Evidence and limits
+
+| Scenario                               | Evidence                                                                                                                                                                                                                                                                                                                 |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Storage unavailable during work        | [Scheduler tests](../internal/scheduler/monitor_test.go) withdraw the marker during a probe. [Queue tests](../internal/store/jobs_test.go) exercise the burst and guard dispatch. A marker-only check cannot clear a failed publication challenge.                                                                       |
+| Duplicate or stale scan results        | [Scan change tests](../internal/store/scan_changes_test.go) deliver a buffered name after overwrite and after adjacent rollback. Only one follow-up is allowed.                                                                                                                                                          |
+| Verification and cancellation          | [Real engine cases](../internal/engine/integration_test.go) use restricted FFmpeg and FFprobe processes. [Pipeline cases](../internal/scheduler/interrupt_test.go) interrupt inspection, encoding and staged verification, and isolate a damaged file.                                                                   |
+| Lost acknowledgments and process death | [Journal tests](../internal/store/publication_test.go) interrupt before and after phase persistence. [Process tests](../internal/store/process_test.go) kill the owning child at four critical overwrite boundaries. [Removal tests](../internal/store/delete_test.go) exercise interrupted cleanup and stale authority. |
+| Retention and user actions             | [Rollback and expiry](../internal/store/retention_test.go) verify cleanup of the displaced copy only. [Paged history](../internal/store/details_test.go) checks old results and current maintenance permissions.                                                                                                         |
+| Upgrade and restore                    | [Backup tests](../internal/store/backup_test.go) exercise pre-upgrade copies, outstanding WAL, interrupted restore, identity conflicts and schema checks. [Import tests](../internal/store/import_test.go) cover partial, resumed and review-only catalogs.                                                              |
+
+A synthetic outage demonstrates behavior for the injected failure. It cannot identify the historical incident's cause or establish the behavior of an actual SMB client cache, power loss, storage firmware, a GPU driver or a remote host under load. The [parity register](parity.md) lists outstanding checks.

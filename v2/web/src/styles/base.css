@@ -1,0 +1,536 @@
+@font-face {
+    font-family: Geist;
+    font-style: normal;
+    font-weight: 100 900;
+    font-display: swap;
+    src: url("@fontsource-variable/geist/files/geist-latin-wght-normal.woff2") format("woff2");
+}
+
+@font-face {
+    font-family: "Geist Mono";
+    font-style: normal;
+    font-weight: 100 900;
+    font-display: swap;
+    src: url("@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2") format("woff2");
+}
+
+:root {
+    color-scheme: dark;
+    --background: #090e15;
+    --nav: #0c121b;
+    --panel: #111923;
+    --raised: #182330;
+    --line: #263342;
+    --strong-line: #394b5e;
+    --text: #eef4fa;
+    --muted: #a2b3c6;
+    --faint: #8da0b8;
+    --accent: #56cbfc;
+    --accent-soft: #112e41;
+    --success: #64deb6;
+    --warning: #ffca77;
+    --danger: #ff938d;
+    --purple: #baacff;
+    --radius: 12px;
+    --gutter: 18px;
+    --inset: 22px;
+    --mono: "Geist Mono", monospace;
+    font-family: Geist, system-ui, sans-serif;
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+    background: var(--background);
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+}
+
+* {
+    box-sizing: border-box;
+}
+html {
+    scrollbar-gutter: stable;
+}
+body,
+h1,
+h2,
+h3,
+p,
+dl,
+dd,
+fieldset {
+    margin: 0;
+}
+body {
+    line-height: 1.5;
+    min-width: 300px;
+}
+body:has(dialog[open]) {
+    overflow: hidden;
+}
+h1,
+h2,
+h3,
+strong {
+    font-weight: 600;
+}
+h1 {
+    font-size: clamp(1.65rem, 2.6vw, 2.1rem);
+    letter-spacing: -0.04em;
+    line-height: 1.25;
+}
+h2 {
+    font-size: 1.1rem;
+    letter-spacing: -0.02em;
+}
+h3 {
+    font-size: 1rem;
+    letter-spacing: -0.01em;
+}
+p {
+    color: var(--muted);
+    font-size: 0.94rem;
+}
+small {
+    font-size: 0.86rem;
+}
+code {
+    font: 0.87rem/1.55 var(--mono);
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+a {
+    color: inherit;
+    text-decoration: none;
+}
+svg {
+    flex-shrink: 0;
+}
+label {
+    display: grid;
+    gap: 7px;
+    align-content: start;
+    font-size: 0.95rem;
+    font-weight: 500;
+}
+label small {
+    font-weight: 400;
+    color: var(--muted);
+}
+button,
+select,
+input,
+textarea {
+    font: inherit;
+    color: inherit;
+    max-width: 100%;
+    margin: 0;
+}
+input:not([type="checkbox"]),
+textarea,
+select {
+    background: var(--nav);
+    border: 1px solid var(--strong-line);
+    border-radius: 7px;
+    min-width: 0;
+    min-height: 40px;
+    padding: 8px 12px;
+    font-weight: 400;
+}
+select {
+    padding-right: 12px;
+}
+input:not([type="checkbox"]),
+textarea {
+    width: 100%;
+}
+input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    accent-color: var(--accent);
+}
+textarea {
+    font: 0.9rem/1.5 var(--mono);
+    resize: vertical;
+}
+input::placeholder {
+    color: var(--faint);
+    opacity: 1;
+}
+button {
+    border: 0;
+    background: none;
+    padding: 0;
+    font-weight: 550;
+}
+select,
+button,
+input[type="checkbox"],
+summary {
+    cursor: pointer;
+}
+button,
+a,
+input,
+select,
+textarea {
+    transition:
+        background-color 0.12s,
+        color 0.12s,
+        border-color 0.12s;
+}
+button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+}
+:focus:not(:focus-visible),
+h1:focus {
+    outline: none;
+}
+[hidden] {
+    display: none !important;
+}
+.button,
+.icon,
+.text-link,
+.actions,
+.language,
+.badge,
+.panel-title h2,
+.brand,
+.nav-link,
+.ready {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+.button,
+.icon {
+    justify-content: center;
+    background: var(--raised);
+    border: 1px solid var(--strong-line);
+    border-radius: 8px;
+    min-height: 40px;
+    padding: 8px 15px;
+    line-height: 1.3;
+    font-size: 0.96rem;
+    font-weight: 550;
+    text-align: center;
+}
+.button:hover:not(:disabled),
+.icon:hover:not(:disabled) {
+    background: #223244;
+    border-color: #51677e;
+    color: white;
+}
+.icon {
+    width: 36px;
+    height: 36px;
+    min-height: 36px;
+    padding: 0;
+    flex-shrink: 0;
+    background: transparent;
+    border-color: transparent;
+    color: var(--muted);
+}
+.button.primary {
+    background: var(--accent);
+    color: #072338;
+    border-color: transparent;
+    font-weight: 650;
+}
+.button.primary:hover:not(:disabled) {
+    background: #86dbff;
+    color: #041728;
+    border-color: transparent;
+}
+.button.destructive {
+    background: var(--danger);
+    color: #2d0f14;
+    border-color: transparent;
+}
+.button.destructive:hover:not(:disabled) {
+    background: #ffb5b0;
+    color: #2d0f14;
+    border-color: transparent;
+}
+.button.small {
+    font-size: 0.88rem;
+    min-height: 34px;
+    padding: 6px 11px;
+    gap: 6px;
+}
+.text-link {
+    font-weight: 500;
+    color: var(--accent);
+    font-size: 0.9rem;
+    gap: 4px;
+}
+.text-link:hover {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+}
+.actions {
+    flex-wrap: wrap;
+}
+.danger-link {
+    color: var(--danger);
+}
+.panel {
+    min-width: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+}
+.panel-title {
+    min-height: 60px;
+    padding: 14px var(--inset);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    border-bottom: 1px solid var(--line);
+}
+.panel-title h2 {
+    gap: 10px;
+    overflow-wrap: anywhere;
+}
+.panel-title h2 svg {
+    color: var(--muted);
+}
+.empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 190px;
+    text-align: center;
+    color: var(--muted);
+    padding: 30px 20px;
+}
+.empty h3 {
+    color: var(--text);
+}
+.empty p {
+    max-width: 38ch;
+}
+.empty svg {
+    margin-bottom: 4px;
+    color: var(--faint);
+}
+.empty .button {
+    margin-top: 10px;
+}
+.spin {
+    animation: spin 1.4s linear infinite;
+}
+@keyframes spin {
+    to {
+        transform: rotate(1turn);
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    * {
+        animation: none !important;
+        transition: none !important;
+    }
+}
+
+[data-status] {
+    --tone: var(--muted);
+}
+:is(
+    [data-status="active"],
+    [data-status="healthy"],
+    [data-status="online"],
+    [data-status="succeeded"],
+    [data-status="replaced"],
+    [data-status="transcoded"],
+    [data-status="ready"],
+    [data-status="enabled"]
+) {
+    --tone: var(--success);
+}
+:is(
+    [data-status="processing"],
+    [data-status="running"],
+    [data-status="busy"],
+    [data-status="leased"],
+    [data-status="verifying"],
+    [data-status="publishing"]
+) {
+    --tone: var(--purple);
+}
+:is(
+    [data-status="held"],
+    [data-status="paused"],
+    [data-status="rejected"],
+    [data-status="warn"],
+    [data-status="waiting"],
+    [data-status="recovering"]
+) {
+    --tone: var(--warning);
+}
+:is([data-status="failed"], [data-status="error"], [data-status="blocked"], [data-status="unavailable"]) {
+    --tone: var(--danger);
+}
+:is([data-status="queued"], [data-status="pending"], [data-status="info"], [data-status="idle"]) {
+    --tone: var(--accent);
+}
+.badge {
+    font-size: 0.84rem;
+    font-weight: 550;
+    padding: 4px 9px;
+    line-height: 1.4;
+    gap: 6px;
+    border-radius: 6px;
+    color: var(--tone);
+    background: color-mix(in srgb, var(--tone) 10%, transparent);
+    white-space: nowrap;
+}
+.badge::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+}
+.banner {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 13px var(--inset);
+    background: color-mix(in srgb, var(--tone) 7%, var(--panel));
+    border: 1px solid color-mix(in srgb, var(--tone) 35%, var(--panel));
+    color: var(--tone);
+    border-radius: var(--radius);
+    font-size: 0.95rem;
+    overflow-wrap: anywhere;
+}
+.banner p {
+    color: var(--text);
+    font-size: 0.92rem;
+    margin-top: 4px;
+}
+.banner :is(.icon, .button) {
+    margin-left: auto;
+    flex-shrink: 0;
+}
+.banner .button {
+    background: transparent;
+    border-color: color-mix(in srgb, var(--tone) 40%, transparent);
+}
+.caution {
+    --tone: var(--warning);
+}
+.success {
+    --tone: var(--success);
+}
+.danger {
+    --tone: var(--danger);
+}
+progress {
+    display: block;
+    width: 100%;
+    height: 7px;
+    appearance: none;
+    border: none;
+    border-radius: 4px;
+    overflow: hidden;
+    background: var(--line);
+}
+progress::-webkit-progress-bar {
+    background: var(--line);
+}
+progress::-webkit-progress-value {
+    background: var(--tone, var(--accent));
+    border-radius: 4px;
+}
+progress::-moz-progress-bar {
+    background: var(--tone, var(--accent));
+    border-radius: 4px;
+}
+
+dialog {
+    color: var(--text);
+    background: var(--panel);
+    border: 1px solid var(--strong-line);
+    border-radius: 16px;
+    max-height: 90dvh;
+    padding: 0;
+    width: min(460px, calc(100vw - 30px));
+    box-shadow: 0 26px 110px #0009;
+}
+dialog::backdrop {
+    background: rgb(2 8 15 / 72%);
+    backdrop-filter: blur(5px);
+}
+.dialog-heading,
+.dialog-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 15px var(--inset);
+}
+.dialog-heading {
+    justify-content: space-between;
+    border-bottom: 1px solid var(--line);
+}
+.dialog-body {
+    display: grid;
+    gap: 15px;
+    padding: var(--inset);
+    overflow-wrap: anywhere;
+}
+.dialog-body p {
+    font-size: 1rem;
+}
+.dialog-actions {
+    justify-content: flex-end;
+    border-top: 1px solid var(--line);
+    flex-wrap: wrap;
+}
+.dialog-actions .button {
+    min-width: 90px;
+}
+
+@media (max-width: 680px) {
+    :root {
+        --inset: 15px;
+        --gutter: 14px;
+    }
+    html {
+        scrollbar-gutter: auto;
+    }
+    select,
+    input:not([type="checkbox"]),
+    textarea {
+        font-size: 16px;
+    }
+    .banner {
+        flex-wrap: wrap;
+        gap: 10px;
+        align-items: flex-start;
+    }
+    .banner > div,
+    .banner > span {
+        flex: 1 0 72%;
+    }
+    .banner .button {
+        margin-left: 30px;
+    }
+    .dialog-actions {
+        gap: 7px;
+    }
+    .dialog-actions .button {
+        min-width: 0;
+        font-size: 0.9rem;
+        padding: 8px 11px;
+    }
+}

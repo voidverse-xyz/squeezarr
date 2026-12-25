@@ -1,0 +1,15 @@
+*
+!Containerfile
+!go.mod
+!go.sum
+!api
+!cmd
+!internal
+!web
+web/node_modules
+web/dist
+**/.env*
+**/*.db*
+**/*.pem
+**/*.key
+**/coverage.out
