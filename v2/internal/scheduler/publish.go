@@ -1,0 +1,235 @@
+package scheduler
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"squeezarr/v2/internal/config"
+	"squeezarr/v2/internal/engine"
+	"squeezarr/v2/internal/media"
+	"squeezarr/v2/internal/publication"
+	"squeezarr/v2/internal/remote"
+	"squeezarr/v2/internal/storage"
+	"squeezarr/v2/internal/store"
+)
+
+func (m *Monitor) publisher(r config.Root, p *store.PublicationSession) publication.Publisher {
+	return publication.Publisher{Root: r, Controlled: m.mode == config.Controlled, Save: p.Save, Reserved: p.Reserved}
+}
+
+func (m *Monitor) publish(ctx context.Context, t store.Task, root config.Root, plan media.Plan, before media.Facts, out remote.Output, rejection string) error {
+	if err := m.DB.Stage(ctx, t, store.Verifying); err != nil {
+		return err
+	}
+	session := store.PublicationSession{Store: m.DB, Task: t, RetentionDays: m.retentionDays, RejectedBy: rejection}
+	if rejection != "" {
+		plan = store.RetainedPlan(plan)
+	}
+	publisher := m.publisher(root, &session)
+	retention := publication.Zero
+	if m.retentionDays > 0 {
+		retention = publication.Retain
+	}
+	j, err := publisher.Prepare(ctx, publication.Request{
+		Source: t.Path, Identity: t.Identity, SourceDigest: before.Digest,
+		OutputDigest: out.SHA256, Plan: plan, Retention: retention,
+	}, out.File)
+	if err != nil {
+		return m.afterError(ctx, j.ID, err)
+	}
+	// A runner must confirm the handoff before its output is considered.
+	if err := out.Close(); err != nil {
+		return m.afterError(ctx, j.ID, err)
+	}
+	stage, err := publisher.OpenStage(ctx, j)
+	if err != nil {
+		return m.afterError(ctx, j.ID, err)
+	}
+	after, err := m.inspect(ctx, stage, j.Output.Bytes, j.Output.Digest)
+	stage.Close()
+	if err == nil {
+		err = media.Verify(plan, before, after)
+	}
+	if err != nil {
+		// Recovery reads the last durable phase, even when cancellation raced
+		// with staging. It never deletes a partial file with unproven identity.
+		if ctx.Err() != nil {
+			return m.afterError(ctx, j.ID, ctx.Err())
+		}
+		if _, abortErr := publisher.Abort(ctx, j); abortErr != nil {
+			return m.afterError(ctx, j.ID, abortErr)
+		}
+		if errors.Is(err, engine.ErrStorage) || errors.Is(err, engine.ErrUnavailable) || errors.Is(err, engine.ErrIsolation) {
+			return err
+		}
+		if err := sameSource(root, t); err != nil {
+			return err
+		}
+		reason := "verification_failed"
+		if code, ok := media.RejectedBy(err); ok {
+			reason = code
+		}
+		return m.DB.Reject(ctx, t, reason, after.Bytes)
+	}
+	session.Verified = &after
+	if err := m.DB.Stage(ctx, t, store.Publishing); err != nil {
+		return m.afterError(ctx, j.ID, err)
+	}
+	if _, err = publisher.Commit(ctx, j); err != nil {
+		return m.afterError(ctx, j.ID, err)
+	}
+	return nil
+}
+
+func publishError(err error) error {
+	switch {
+	case errors.Is(err, publication.ErrUnsupported), errors.Is(err, publication.ErrLease), errors.Is(err, unix.EOPNOTSUPP):
+		return storageFault{"publication_unsupported"}
+	case errors.Is(err, publication.ErrChanged), errors.Is(err, publication.ErrConflict):
+		return storageFault{"source_changed"}
+	case errors.Is(err, unix.EROFS), errors.Is(err, unix.ENOSPC), errors.Is(err, unix.EDQUOT), errors.Is(err, unix.EIO),
+		errors.Is(err, unix.EHOSTDOWN), errors.Is(err, unix.ENOENT), errors.Is(err, unix.EACCES):
+		return storageFault{storage.Reason(err)}
+	default:
+		return err
+	}
+}
+
+func (m *Monitor) afterError(ctx context.Context, id string, cause error) error {
+	if id == "" {
+		return publishError(cause)
+	}
+	// Caller cancellation must not prevent a rollback. Limit the independent
+	// repair attempt. A second interruption is handled on the next startup.
+	repair, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	p, err := m.DB.Publication(repair, id)
+	if errors.Is(err, store.ErrMissing) {
+		return publishError(cause)
+	}
+	if err != nil {
+		return err
+	}
+	if !p.Settled {
+		if err := m.reconcile(repair, p); err != nil {
+			// A large file can exhaust the independent repair budget. Persist
+			// the hold in a separate transaction even after that deadline.
+			hold, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer done()
+			if err := m.DB.RequireRecovery(hold, p); err != nil {
+				return err
+			}
+			return storageFault{"publication_recovery"}
+		}
+	}
+	switch p.Journal.Phase {
+	case publication.Committed, publication.RemovingBackup:
+		return nil
+	}
+	return publishError(cause)
+}
+
+func (m *Monitor) reconcile(ctx context.Context, p store.Publication) error {
+	r, ok := m.root(p.Task.RootID)
+	if !ok {
+		return store.ErrHeld
+	}
+	if m.mode == config.Disabled || p.Journal.Mode == media.Overwrite && m.mode != config.Controlled {
+		return errRecoveryMode
+	}
+	session := store.PublicationSession{Store: m.DB, Task: p.Task, Previous: p.Journal.Phase}
+	_, err := m.publisher(r, &session).Reconcile(ctx, p.Journal)
+	return err
+}
+
+func (m *Monitor) recoverPublications(ctx context.Context, group string) error {
+	after := ""
+	for {
+		batch, err := m.DB.Recovery(ctx, group, after)
+		if err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			return nil
+		}
+		for _, p := range batch {
+			if err := m.reconcile(ctx, p); err != nil {
+				if errors.Is(err, errRecoveryMode) || ctx.Err() != nil {
+					return err
+				}
+				if err := m.DB.RequireRecovery(ctx, p); err != nil {
+					return err
+				}
+			}
+			after = p.Journal.ID
+		}
+	}
+}
+
+func (m *Monitor) expireBackups(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := m.expireNext(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("backup retained pending review")
+			}
+		}
+	}
+}
+
+func (m *Monitor) expireNext(ctx context.Context) error {
+	if m.mode != config.Controlled {
+		return store.ErrHeld
+	}
+	record, err := m.DB.DueBackup(ctx)
+	if err != nil || record == nil {
+		return err
+	}
+	root, ok := m.root(record.Task.RootID)
+	if !ok {
+		return store.ErrHeld
+	}
+	session := store.PublicationSession{Store: m.DB, Task: record.Task, Previous: record.Journal.Phase}
+	_, err = m.publisher(root, &session).Expire(ctx, record.Journal)
+	if err != nil {
+		if err = m.afterError(ctx, record.Journal.ID, err); err != nil {
+			return errors.Join(err, m.DB.DeferExpiry(ctx, *record))
+		}
+	}
+	return m.DB.Record(ctx, "info", "backup_expired", root.ID, record.Task.FileID)
+}
+
+func (m *Monitor) Rollback(ctx context.Context, id, fileID string, revision int64) error {
+	if m.mode != config.Controlled {
+		return store.ErrHeld
+	}
+	record, err := m.DB.Publication(ctx, id)
+	if err != nil {
+		return err
+	}
+	if record.Task.FileID != fileID || !record.Journal.HasBackup() {
+		return store.ErrConflict
+	}
+	root, ok := m.root(record.Task.RootID)
+	if !ok {
+		return store.ErrHeld
+	}
+	record.Task.Epoch, err = m.DB.Epoch(ctx, root.ID)
+	if err != nil {
+		return err
+	}
+	session := store.PublicationSession{Store: m.DB, Task: record.Task, FileRevision: revision}
+	j, err := m.publisher(root, &session).Reverse(ctx, record.Journal)
+	if err != nil {
+		return m.afterError(ctx, j.ID, err)
+	}
+	return nil
+}

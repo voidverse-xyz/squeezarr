@@ -1,0 +1,6 @@
+# Override for the synthetic recovery exercise only.
+services:
+  monitor:
+    environment:
+      SQUEEZARR_PUBLICATION: controlled
+      SQUEEZARR_RETENTION_DAYS: "2"

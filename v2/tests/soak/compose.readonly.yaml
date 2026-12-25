@@ -1,0 +1,5 @@
+# The monitor retains its catalog, and reads the same synthetic library.
+services:
+  monitor:
+    volumes:
+      - library:/data:ro

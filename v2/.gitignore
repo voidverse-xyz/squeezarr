@@ -1,0 +1,13 @@
+/bin/
+/var/
+# The v1 root ignores all directories named config. Only Go source belongs here.
+!/internal/config/
+/internal/config/*
+!/internal/config/*.go
+.env
+*.db
+*.db-wal
+*.db-shm
+web/node_modules/
+web/dist/
+coverage.out

@@ -1,0 +1,28 @@
+{
+    "name": "squeezarr-web",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "dev": "vite",
+        "typecheck": "tsc --noEmit",
+        "build": "npm run typecheck && vite build && cat node_modules/@fontsource-variable/geist/LICENSE node_modules/@fontsource-variable/geist-mono/LICENSE >> dist/assets/licenses.txt",
+        "test": "node --experimental-strip-types --test tests/*.test.mjs",
+        "format": "prettier --write src tests package.json index.html tsconfig.json vite.config.ts",
+        "format:check": "prettier --check src tests package.json index.html tsconfig.json vite.config.ts"
+    },
+    "dependencies": {
+        "@fontsource-variable/geist": "^5.2.0",
+        "@fontsource-variable/geist-mono": "^5.2.0",
+        "lucide-react": "^1.20.0",
+        "react": "^19.2.4",
+        "react-dom": "^19.2.4",
+        "zod": "^4.2.0"
+    },
+    "devDependencies": {
+        "@types/react": "^19.2.0",
+        "@types/react-dom": "^19.2.0",
+        "prettier": "^3.8.4",
+        "typescript": "^5.9.3",
+        "vite": "^8.0.0"
+    }
+}

@@ -1,0 +1,41 @@
+# Standalone worker. The monitor needs read-only access to this private
+# spool at /spools/<worker ID> and must be reachable over authenticated TLS.
+name: squeezarr-v2-worker
+services:
+  worker:
+    image: ${SQUEEZARR_IMAGE:-squeezarr-v2:local}
+    pull_policy: never
+    build:
+      context: .
+      dockerfile: Containerfile
+      args:
+        VERSION: ${SQUEEZARR_VERSION:-v2-dev}
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    stop_grace_period: 45s
+    pids_limit: 512
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=64m,mode=1777
+    environment:
+      NODE_NAME: ${NODE_NAME:-worker}
+      SQUEEZARR_WORKER_ID: ${SQUEEZARR_WORKER_ID:?set a stable worker ID}
+      SQUEEZARR_RUNNER_URL: ${SQUEEZARR_RUNNER_URL:?set the WSS endpoint}
+      SQUEEZARR_RUNNER_TOKEN: ${SQUEEZARR_RUNNER_TOKEN:?use the monitor worker token}
+      SQUEEZARR_ROOT_MARKER: ${SQUEEZARR_ROOT_MARKER:?set the enrolled media marker}
+      SQUEEZARR_WORKER_SLOTS: ${SQUEEZARR_WORKER_SLOTS:-1}
+      DATA_DIR: /input
+    volumes:
+      - type: bind
+        source: ${SQUEEZARR_MEDIA_DIR:?select the enrolled test library}
+        target: /input
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SQUEEZARR_WORKER_SPOOL:?select this worker's private shared spool}
+        target: /spool
+        bind:
+          create_host_path: false

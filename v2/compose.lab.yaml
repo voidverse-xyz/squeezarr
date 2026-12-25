@@ -1,0 +1,55 @@
+# Standalone synthetic lab. No host paths, no published ports, no network.
+# Use a unique project name. tests/soak/run.py provisions a fresh one.
+x-lab: &lab
+  image: squeezarr-v2:lab
+  pull_policy: never
+  user: "1000:1000"
+  network_mode: none
+  read_only: true
+  cpus: 1
+  mem_limit: 550m
+  pids_limit: 224
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,size=32m,mode=1777
+
+services:
+  fixture:
+    <<: *lab
+    healthcheck:
+      disable: true
+    volumes:
+      - library:/data
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        test -z "$$(find /data -mindepth 1 -maxdepth 1 -print -quit)"
+        printf '%s\n' lab-synthetic > /data/.squeezarr-root
+        ffmpeg -nostdin -loglevel error -f lavfi -i testsrc2=size=240x160:rate=25:duration=3 \
+          -an -c:v libx264 -threads 1 -crf 2 -preset ultrafast -pix_fmt yuv420p \
+          -color_trc bt709 -colorspace bt709 -color_primaries bt709 /data/fixture.mkv
+
+  monitor:
+    <<: *lab
+    depends_on:
+      fixture:
+        condition: service_completed_successfully
+    environment:
+      NODE_NAME: synthetic-soak
+      SQUEEZARR_ROOT_MARKER: lab-synthetic
+      SQUEEZARR_PASSWORDLESS: "true"
+      SQUEEZARR_PUBLICATION: adjacent
+      SQUEEZARR_LOCAL_SLOTS: "1"
+      SQUEEZARR_RUNNER_TOKEN: ${SQUEEZARR_RUNNER_TOKEN:?generate a test token}
+    stop_grace_period: 40s
+    volumes:
+      - library:/data
+      - state:/config
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=32m,mode=1777
+      - /scratch:rw,nosuid,nodev,size=96m,uid=1000,gid=1000,mode=0700
+
+volumes:
+  library: {}
+  state: {}

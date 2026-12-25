@@ -1,0 +1,189 @@
+package scheduler
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"squeezarr/v2/internal/config"
+	"squeezarr/v2/internal/engine"
+	"squeezarr/v2/internal/media"
+	"squeezarr/v2/internal/store"
+)
+
+func synthetic(t *testing.T, m *Monitor) (string, []byte) {
+	t.Helper()
+	dir := filepath.Join(m.Roots[0].Path, "movies")
+	check(t, os.Mkdir(dir, 0700))
+	name := filepath.Join(dir, "synthetic.mkv")
+	subs := filepath.Join(t.TempDir(), "sample.srt")
+	check(t, os.WriteFile(subs, []byte("1\n00:00:00,200 --> 00:00:01,500\nTest caption\n\n"), 0600))
+	cmd := exec.CommandContext(t.Context(), "/usr/bin/ffmpeg", "-nostdin", "-v", "error", "-f", "srt", "-i", subs,
+		"-f", "lavfi", "-i", "testsrc2=size=160x120:rate=25:duration=3",
+		"-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=3",
+		"-map", "1:v", "-map", "2:a", "-map", "0:s", "-c:v", "libx264", "-threads", "1", "-crf", "0",
+		"-color_trc", "bt709", "-pix_fmt", "yuv420p", "-c:a", "flac", "-c:s", "copy", name)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("generate fixture: %v %s", err, out)
+	}
+	data, err := os.ReadFile(name)
+	check(t, err)
+	return name, data
+}
+
+func TestRealProcessing(t *testing.T) {
+	if os.Getenv("SQUEEZARR_TEST_MEDIA") != "1" {
+		t.Skip("opt in inside isolated FFmpeg image")
+	}
+	for _, scenario := range []string{"adjacent", "rollback", "replace", "rejection", "retained"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			m := testMonitor(t, engine.Engine{})
+			name, before := synthetic(t, m)
+			m.mode = config.Controlled
+			policy := media.ProductionProfiles()[0]
+			switch scenario {
+			case "adjacent":
+				policy.OutputMode = media.Adjacent
+				policy.Suffix = ".smaller"
+				m.mode = config.Adjacent
+			case "rollback":
+				m.retentionDays = 7
+			case "rejection", "retained":
+				policy.DeleteOnReject = scenario == "rejection"
+				policy.Rules.MinSavingsBytes = 1 << 30
+			}
+			settings, err := m.DB.Settings(ctx)
+			check(t, err)
+			settings.Profiles[0].Enabled = false
+			settings.Profiles = append(settings.Profiles, policy)
+			_, err = m.DB.SaveSettings(ctx, settings)
+			check(t, err)
+			scan(t, m)
+			work(t, m, store.Probe)
+			page, err := m.DB.Files(ctx, store.Filter{})
+			check(t, err)
+			if page.Total != 1 || page.Items[0].Status != "queued" {
+				t.Fatal(page)
+			}
+			task, err := m.DB.ClaimEncode(ctx, store.Offer{MaxSourceBytes: maxSourceSize, WorkerID: "local", Roots: []string{"library"}, Encoders: []string{"libx265"}, Overwrite: true})
+			check(t, err)
+			if task == nil {
+				t.Fatal("strict encode missing")
+			}
+			if err := m.execute(ctx, *task); err != nil {
+				t.Fatalf("encode: %v", err)
+			}
+			details, err := m.DB.Details(ctx, task.FileID)
+			check(t, err)
+			if details.Unsettled || len(details.Results) != 1 {
+				t.Fatal(details)
+			}
+			result := details.Results[0]
+			after, err := os.ReadFile(name)
+			check(t, err)
+			totals, err := m.DB.Totals(ctx)
+			check(t, err)
+			switch scenario {
+			case "adjacent":
+				if result.Status != "transcoded" || !bytes.Equal(after, before) || totals.Adjacent != result.OutputBytes {
+					t.Fatal(details, totals)
+				}
+				scan(t, m)
+				again, err := m.DB.Totals(ctx)
+				check(t, err)
+				if again.Counts["total"] != 1 {
+					t.Fatal("generated output was scanned")
+				}
+				m.mode = config.Controlled
+				check(t, m.DB.SetPaused(ctx, true))
+				details, err = m.DB.Details(ctx, task.FileID)
+				check(t, err)
+				if !details.Results[0].CanReplace {
+					t.Fatal("verified result not eligible")
+				}
+				if _, err := m.Replace(ctx, result.ID, task.FileID, details.File.Revision-1); !errors.Is(err, store.ErrConflict) {
+					t.Fatal("stale manual replacement accepted", err)
+				}
+				id, err := m.Replace(ctx, result.ID, task.FileID, details.File.Revision)
+				check(t, err)
+				if err := m.DB.SetPaused(ctx, false); !errors.Is(err, store.ErrPending) {
+					t.Fatal("resumed during replacement", err)
+				}
+				request := <-m.manual
+				if id != request.ID {
+					t.Fatal("wrong replacement")
+				}
+				check(t, m.process(ctx, request))
+				details, err = m.DB.Details(ctx, task.FileID)
+				check(t, err)
+				if len(details.Results) != 2 || details.File.Status != "replaced" {
+					t.Fatal("manual replacement failed", details)
+				}
+				installed, err := os.ReadFile(name)
+				check(t, err)
+				kept, err := os.ReadFile(filepath.Join(m.Roots[0].Path, result.Path))
+				check(t, err)
+				if !bytes.Equal(kept, installed) || bytes.Equal(installed, before) {
+					t.Fatal("installed wrong file")
+				}
+			case "rejection", "retained":
+				if scenario == "retained" {
+					if result.Path != "movies/synthetic.rejected.mkv" {
+						t.Fatal("rejection not retained", result.Path)
+					}
+					if _, err := os.Stat(filepath.Join(m.Roots[0].Path, result.Path)); err != nil {
+						t.Fatal(err)
+					}
+					scan(t, m)
+					again, err := m.DB.Totals(ctx)
+					check(t, err)
+					if again.Counts["total"] != 1 {
+						t.Fatal("rescanned retained rejection")
+					}
+				} else if result.Path != "" {
+					t.Fatal("unwanted retained output")
+				}
+				if result.Status != "rejected" || !bytes.Equal(after, before) || result.Reason != "min_savings" {
+					t.Fatal(details)
+				}
+			default:
+				if result.Status != "replaced" || len(after) >= len(before) || details.File.Codec != "hevc" {
+					t.Fatal(details)
+				}
+				if scenario == "rollback" {
+					if !result.CanRollback || totals.Saved != 0 || totals.Retained != int64(len(before)) {
+						t.Fatal(totals)
+					}
+					check(t, m.DB.SetPaused(ctx, true))
+					if err := m.Rollback(ctx, result.ID, task.FileID, details.File.Revision-1); !errors.Is(err, store.ErrConflict) {
+						t.Fatal("stale rollback", err)
+					}
+					check(t, m.Rollback(ctx, result.ID, task.FileID, details.File.Revision))
+					restored, err := os.ReadFile(name)
+					check(t, err)
+					if !bytes.Equal(restored, before) {
+						t.Fatal("rollback did not restore original bytes")
+					}
+					details, err = m.DB.Details(ctx, task.FileID)
+					check(t, err)
+					if details.Results[0].ReversedAt == 0 || details.File.Status != "stopped" {
+						t.Fatal(details)
+					}
+				} else {
+					if totals.Retained != 0 || totals.Saved != int64(len(before)-len(after)) || result.CanRollback {
+						t.Fatal(totals)
+					}
+					entries, err := os.ReadDir(filepath.Dir(name))
+					check(t, err)
+					if len(entries) != 1 {
+						t.Fatal("unsettled artifacts", entries)
+					}
+				}
+			}
+		})
+	}
+}
