@@ -16,6 +16,7 @@ const transcodeSettingSchema = new Schema(
         enabled: { type: Boolean, default: true },
         priority: { type: Number, default: 10 },
         fileExtensions: { type: [String], default: [] },
+        requireSdrH264: { type: Boolean, default: false },
         matchPattern: { type: String, default: "" },
         // The ffmpeg options between input and output only — the server builds the full command as
         // `ffmpeg -y -i <input> <flags> <output>` (binary/input/output are never user-supplied). Only

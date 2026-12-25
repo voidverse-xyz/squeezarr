@@ -108,7 +108,25 @@ export async function verifyTranscode(sourcePath, outputPath, signal) {
     }
 }
 
-export async function getMatchingSettings(transcodeSettings, filePath) {
+// Only explicit SDR metadata qualifies. Avoid converting cover art, alternate video
+// streams, untagged sources, or contradictory HDR metadata on an SDR-tagged stream.
+export function isSdrH264(media) {
+    if (!Array.isArray(media?.streams)) return false;
+    const videos = media.streams.filter((s) => s?.codec_type === "video");
+    if (videos.length !== 1) return false;
+    const [v] = videos;
+    return (
+        v.codec_name === "h264" &&
+        v.pix_fmt === "yuv420p" &&
+        v.color_transfer === "bt709" &&
+        !v.disposition?.attached_pic &&
+        (!v.color_primaries || v.color_primaries === "bt709") &&
+        (!v.color_space || v.color_space === "bt709") &&
+        (v.side_data_list ?? []).every((data) => data.side_data_type === "Display Matrix")
+    );
+}
+
+export async function getMatchingSettings(transcodeSettings, filePath, media) {
     const fileExtension = path.extname(filePath).slice(1).toLowerCase();
     const matching = [];
 
@@ -116,6 +134,7 @@ export async function getMatchingSettings(transcodeSettings, filePath) {
     // the stable sort, while each user regex runs outside the monitor event loop.
     for (const setting of transcodeSettings) {
         if (setting.enabled === false) continue;
+        if (setting.requireSdrH264 && !isSdrH264(media)) continue;
         if (setting.fileExtensions?.length > 0 && !setting.fileExtensions.includes(fileExtension)) continue;
         if (await matchesPattern(filePath, setting.matchPattern)) matching.push(setting);
     }
@@ -167,7 +186,11 @@ export async function handleProbeFile(job) {
             return;
         }
 
-        const matchingSettings = await getMatchingSettings(config.transcodeSettings || [], claimedFile.path);
+        const matchingSettings = await getMatchingSettings(
+            config.transcodeSettings || [],
+            claimedFile.path,
+            ffprobeData,
+        );
         if (matchingSettings.length === 0) {
             await processing.updateFileLifecycle(fileId, (file) => {
                 if (file?.activeProbeJobId !== job.jobId) {

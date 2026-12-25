@@ -4,6 +4,7 @@ import { lstat } from "fs/promises";
 import crypto from "crypto";
 import path from "path";
 import * as db from "../../database/index.js";
+import { getMatchingSettings, probeMedia } from "../probe.js";
 import * as settings from "../settings.js";
 import * as logging from "../logging.js";
 import * as processing from "../processing.js";
@@ -205,6 +206,14 @@ export async function prepareTranscode(job) {
     let sourceIdentity;
     try {
         sourceIdentity = await mediaIdentity(file.path);
+        // A queued or manually retried job may reference a different source now.
+        // Probe after capturing identity so finalization also fences changes during the probe.
+        if (setting.requireSdrH264) {
+            const { stdout } = await probeMedia(file.path);
+            if (!(await getMatchingSettings([setting], file.path, JSON.parse(stdout))).length) {
+                throw new Error("Source no longer matches the SDR H.264 profile");
+            }
+        }
     } catch (error) {
         await recordPreparationFailure(file, setting, settingId, error.message);
         throw error;

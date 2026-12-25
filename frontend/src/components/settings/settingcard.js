@@ -68,6 +68,9 @@ export default function SettingCard({ setting, formActive, onToggleEnabled, onEd
                     <p className="text-xs font-mono text-muted-foreground truncate" title={setting.flags}>
                         ffmpeg … {setting.flags}
                     </p>
+                    {setting.requireSdrH264 && (
+                        <p className="text-xs text-muted-foreground">{t.settings.requireSdrH264}</p>
+                    )}
                     {setting.matchPattern && (
                         <p className="text-[10px] text-muted-foreground/70 font-mono truncate">
                             /{setting.matchPattern}/

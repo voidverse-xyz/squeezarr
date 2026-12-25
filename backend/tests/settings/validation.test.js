@@ -201,3 +201,16 @@ test("an unknown output mode falls back to adjacent", () => {
     const { value } = validateSettings(validSettings([validSetting({ outputMode: "wormhole" })]));
     assert.equal(value.transcodeSettings[0].outputMode, OUTPUT_MODE.adjacent);
 });
+
+test("SDR filter survives profile saves and malformed values fail closed", () => {
+    for (const requireSdrH264 of [true, false]) {
+        assert.equal(
+            validateSettings(validSettings([validSetting({ requireSdrH264 })])).value.transcodeSettings[0]
+                .requireSdrH264,
+            requireSdrH264,
+        );
+    }
+    for (const requireSdrH264 of ["true", null, 0]) {
+        assert.equal(validateSettings(validSettings([validSetting({ requireSdrH264 })])).error, "invalid_setting");
+    }
+});

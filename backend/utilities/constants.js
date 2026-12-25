@@ -39,6 +39,8 @@ export const RUNNER_OUTAGE_WARNING_MS = 5 * 60 * 1000;
 
 // ffprobe is untrusted input processing and must never hold the sequential queue indefinitely.
 // execFile enforces this wall-clock budget and force-kills the process when it expires.
+// Allow a one-second SMB attribute cache to expire after the encoder closes a file.
+export const SMB_WRITE_SETTLE_MS = 1500;
 export const FFPROBE_TIMEOUT_MS = 30_000;
 // Full-stream decoding runs during finalization, outside the sequential probe queue.
 export const VERIFY_MEDIA_TIMEOUT_MS = 6 * 60 * 60 * 1000;

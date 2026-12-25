@@ -5,6 +5,8 @@ export const SUPPORTED_LANGUAGES = [
 
 export const DEFAULT_LANG = "en";
 
+export const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB", "PB"];
+
 export const locales = {
     // ─── English ─────────────────────────────────────────────────────────────────
     en: {
@@ -323,6 +325,7 @@ export const locales = {
             fieldPathFilterPlaceholder: "\\.mkv$  or  /movies/  or  leave empty",
             fieldPathFilterError: "Invalid regular expression",
 
+            requireSdrH264: "Only single-stream H.264 video with 8-bit 4:2:0 and BT.709 SDR metadata",
             fieldFlags: "FFmpeg Flags",
             fieldFlagsHint: "— options between input and output; run as: ffmpeg -i <input> <flags> <output>",
             fieldFlagsPlaceholder: "-c:v libx265 -crf 26 -preset slow -c:a copy",
@@ -671,6 +674,7 @@ export const locales = {
             fieldPathFilterPlaceholder: "\\.mkv$  o  /movies/  o  dejar vacío",
             fieldPathFilterError: "Expresión regular inválida",
 
+            requireSdrH264: "Solo vídeo H.264 con una pista de vídeo, 8 bits, 4:2:0 y metadatos SDR BT.709",
             fieldFlags: "Opciones FFmpeg",
             fieldFlagsHint: "— opciones entre entrada y salida; se ejecuta: ffmpeg -i <entrada> <opciones> <salida>",
             fieldFlagsPlaceholder: "-c:v libx265 -crf 26 -preset slow -c:a copy",

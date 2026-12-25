@@ -129,6 +129,15 @@ export default function SettingForm({ initial, onSave, onCancel, busy = false })
                 {patternError && <p className="text-xs text-red-400 mt-1">{patternError}</p>}
             </FormField>
 
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
+                <input
+                    type="checkbox"
+                    className="accent-primary"
+                    checked={!!form.requireSdrH264}
+                    onChange={(e) => set("requireSdrH264", e.target.checked)}
+                />
+                {t.settings.requireSdrH264}
+            </label>
             <FormField label={t.settings.fieldFlags} hint={t.settings.fieldFlagsHint}>
                 <textarea
                     value={form.flags}

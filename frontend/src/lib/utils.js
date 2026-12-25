@@ -1,5 +1,6 @@
 import { clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
+import { BYTE_UNITS } from "./strings.js";
 
 export function cn(...inputs) {
     return twMerge(clsx(inputs));
@@ -15,16 +16,14 @@ export function formatBytes(bytes) {
     if (bytes == null) {
         return "—";
     }
-    if (bytes === 0) {
-        return "0 B";
+    let unit = 0;
+    let value = bytes;
+    while (Math.abs(value) >= 1024 && unit < BYTE_UNITS.length - 1) {
+        value /= 1024;
+        unit++;
     }
-    if (bytes < 1024 ** 2) {
-        return `${(bytes / 1024).toFixed(0)} KB`;
-    }
-    if (bytes < 1024 ** 3) {
-        return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-    }
-    return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+    const decimals = unit < 2 ? 0 : unit === 2 ? 1 : 2;
+    return `${value.toFixed(decimals)} ${BYTE_UNITS[unit]}`;
 }
 
 export function formatDuration(startTimestamp) {

@@ -36,7 +36,7 @@ async function reconcileQueuedFiles(transcodeSettings) {
 
     let requeued = 0;
     for (const file of queuedFiles) {
-        const matching = await getMatchingSettings(transcodeSettings, file.path);
+        const matching = await getMatchingSettings(transcodeSettings, file.path, file.ffprobeData);
 
         if (matching.length === 0) {
             await db.patch(COLLECTION.files, file.fileId, { status: FILE_STATUS.ignored });
@@ -108,10 +108,10 @@ export async function queueScanProbes(files, discoveredPaths, transcodeSettings)
         .sort((a, b) => (a.size || 0) - (b.size || 0));
 
     let queued = 0;
-    for (const { fileId, status, path: filePath } of candidates) {
+    for (const { fileId, status, path: filePath, ffprobeData } of candidates) {
         if (status === FILE_STATUS.ignored) {
             if (!discoveredPaths.has(filePath)) continue;
-            const matching = await getMatchingSettings(transcodeSettings, filePath);
+            const matching = await getMatchingSettings(transcodeSettings, filePath, ffprobeData);
             if (!matching.length) continue;
         }
 

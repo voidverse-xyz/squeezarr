@@ -1,5 +1,8 @@
 // Monitor-side finalization. Every filesystem or terminal transition is fenced by the persisted
 // job owner and prepared output path; jobId is the task generation.
+import { statfs } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { SMB_WRITE_SETTLE_MS } from "../../utilities/constants.js";
 import { constants } from "fs";
 import path from "path";
 import { access, lstat, unlink, link } from "fs/promises";
@@ -509,6 +512,11 @@ export async function finalizeTranscode(job, result) {
         // Also fence jobs prepared before overwrite paths began preserving the source extension.
         if (ctx.isOverwrite && path.extname(ctx.outputPath).toLowerCase() !== path.extname(file.path).toLowerCase()) {
             throw new Error("Overwrite output extension differs from the original");
+        }
+        // CIFS may initially report the writer's local timestamp instead of the server's.
+        // Wait before capturing identity, never relax the later comparison.
+        if ([0xfe534d42, 0xff534d42].includes((await statfs(ctx.outputPath)).type)) {
+            await delay(SMB_WRITE_SETTLE_MS);
         }
         await validateOutput(ctx.outputPath);
         ctx.outputIdentity = await mediaIdentity(ctx.outputPath);

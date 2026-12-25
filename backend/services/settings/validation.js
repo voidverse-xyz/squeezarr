@@ -84,6 +84,9 @@ function validateTranscodeSetting(raw) {
     const flags = validateFlags(raw.flags);
     if (flags === null) return { error: "invalid_flags" };
 
+    if (hasOwn(raw, "requireSdrH264") && typeof raw.requireSdrH264 !== "boolean") {
+        return { error: "invalid_setting" };
+    }
     const matchPattern = sanitize.text(raw.matchPattern);
     if (matchPattern) {
         if (matchPattern.length > 500) return { error: "invalid_matchPattern" };
@@ -109,6 +112,7 @@ function validateTranscodeSetting(raw) {
             priority: sanitize.int(raw.priority, { min: 0, max: 999, fallback: 10 }),
             fileExtensions,
             matchPattern,
+            requireSdrH264: raw.requireSdrH264 === true,
             flags,
             outputMode: sanitize.enum(raw.outputMode, OUTPUT_MODES) ?? OUTPUT_MODE.adjacent,
             prefix,
