@@ -24,6 +24,10 @@ The default run rehearses conversion in a temporary database and reports counts,
 
 Review all warnings, including JavaScript-to-Go regular expression differences and gaps in historical job references. Missing probes are counted separately. Historical matches are estimates and confer no authority to replace media. Resolve blockers in the owning legacy version and take a new consistent export. Repeat the rehearsal after any input change.
 
+An interrupted V1 overwrite can leave a temporary file that V1 also indexed as an ignored input. The importer archives that record only when a failed overwrite job proves ownership by source path, job ID, generation and exact scratch filename. Its original document and completed probe remain in the archive. The temporary path stays excluded from discovery. A missing or conflicting owner, an active reference or independent output history blocks the import. No file on the share is removed.
+
+For reconciliation, `fileStatus` counts all exported file records. Subtract `archiveOnlyFiles` to obtain the number of source files in the dashboard. Add `archiveOnlyBytes` to `bytes` to recover the total reported by V1. Both archive-only fields are omitted when zero. The `archiveOnlyJobs` count includes completed probes of these entries and historical global scans that cannot be assigned to one root.
+
 For a separate review copy, choose a new directory under an existing local parent, or an empty directory with mode 0700. Use the reviewed `manifestSha256` value as `REVIEWED_SHA256`.
 
 ```sh

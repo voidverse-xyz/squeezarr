@@ -56,8 +56,6 @@ func (a *assessment) file(doc Document, values fields) {
 	}
 	totals := &a.Report.Totals
 	totals.FileStatus[v.Status]++
-	totals.UnverifiedFiles++
-	a.sum(&totals.Bytes, int64(v.Size))
 	if v.Status == "failed" {
 		a.warn("failed_file_needs_review", doc.ID)
 	}
@@ -76,6 +74,11 @@ func (a *assessment) file(doc Document, values fields) {
 		return
 	}
 	entry := File{ID: doc.ID, RootID: root.ID, Path: rel, Status: v.Status, Bytes: int64(v.Size), AddedAt: int64(v.AddedAt)}
+	if a.deferScratch(entry, v, values) {
+		return
+	}
+	totals.UnverifiedFiles++
+	a.sum(&totals.Bytes, entry.Bytes)
 	if !a.reserveSource(entry) {
 		return
 	}

@@ -14,6 +14,7 @@ type legacyJob struct {
 	Final      string  `json:"finalOutputPath"`
 	Mode       string  `json:"outputMode"`
 	Phase      string  `json:"lifecyclePhase"`
+	Generation string  `json:"taskGenerationId"`
 	Payload    struct {
 		FileID     string `json:"fileId"`
 		ProfileID  string `json:"settingId"`
@@ -69,6 +70,14 @@ func (a *assessment) job(doc Document, values fields) {
 		}
 		job.RootID = a.Roots[0].ID
 	} else {
+		if a.scratchIDs[job.FileID] {
+			if job.Kind != "probe" || v.Status != "done" || job.FinishedAt <= 0 || v.Prepared != "" || v.Final != "" || v.Generation != "" {
+				a.block("unresolved_scratch_reference", job.ID)
+				return
+			}
+			a.archiveOnly(job, "scratch_probe_archived")
+			return
+		}
 		i, found := a.fileIndex[job.FileID]
 		if !found {
 			a.archiveOnly(job, "missing_file_reference")
@@ -84,12 +93,16 @@ func (a *assessment) job(doc Document, values fields) {
 					a.warn("historical_profile_missing", job.ID)
 				}
 			}
-			a.exclude(file, v.Prepared, "scratch")
+			start := len(file.Artifacts)
+			prepared := a.exclude(file, v.Prepared, "scratch")
 			role := "result"
 			if v.Mode == "overwrite" {
 				role = "overwrite"
 			}
-			a.exclude(file, v.Final, role)
+			final := a.exclude(file, v.Final, role)
+			if prepared != "" {
+				a.claimScratch(*file, job, v, prepared, final, start)
+			}
 		}
 	}
 	if job.Status == "held" {

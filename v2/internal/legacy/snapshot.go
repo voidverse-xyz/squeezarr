@@ -24,20 +24,22 @@ type Manifest struct {
 }
 
 type Totals struct {
-	FileStatus      map[string]int64 `json:"fileStatus"`
-	JobStatus       map[string]int64 `json:"jobStatus"`
-	JobKinds        map[string]int64 `json:"jobKinds"`
-	ResultStatus    map[string]int64 `json:"resultStatus"`
-	Bytes           int64            `json:"bytes,string"`
-	InputBytes      int64            `json:"inputBytes,string"`
-	OutputBytes     int64            `json:"outputBytes,string"`
-	Results         int64            `json:"results"`
-	Exclusions      int64            `json:"exclusions"`
-	HeldJobs        int64            `json:"heldJobs"`
-	ArchiveOnlyJobs int64            `json:"archiveOnlyJobs"`
-	UnverifiedFiles int64            `json:"unverifiedFiles"`
-	MissingProbe    int64            `json:"missingProbe"`
-	UnresolvedFiles int64            `json:"unresolvedFiles"`
+	FileStatus       map[string]int64 `json:"fileStatus"`
+	JobStatus        map[string]int64 `json:"jobStatus"`
+	JobKinds         map[string]int64 `json:"jobKinds"`
+	ResultStatus     map[string]int64 `json:"resultStatus"`
+	Bytes            int64            `json:"bytes,string"`
+	InputBytes       int64            `json:"inputBytes,string"`
+	OutputBytes      int64            `json:"outputBytes,string"`
+	Results          int64            `json:"results"`
+	Exclusions       int64            `json:"exclusions"`
+	HeldJobs         int64            `json:"heldJobs"`
+	ArchiveOnlyJobs  int64            `json:"archiveOnlyJobs"`
+	ArchiveOnlyFiles int64            `json:"archiveOnlyFiles,omitempty"`
+	ArchiveOnlyBytes int64            `json:"archiveOnlyBytes,string,omitempty"`
+	UnverifiedFiles  int64            `json:"unverifiedFiles"`
+	MissingProbe     int64            `json:"missingProbe"`
+	UnresolvedFiles  int64            `json:"unresolvedFiles"`
 }
 
 // Report is safe to print by default. All keys and labels are selected by
@@ -123,6 +125,8 @@ type assessment struct {
 	matcher    *media.Matcher
 	patterns   []*regexp.Regexp
 	intents    map[string]bool
+	scratch    map[string]*scratchRecord
+	scratchIDs map[string]bool
 }
 
 func (a *assessment) issue(code, detail string, blocking bool) {
@@ -165,6 +169,8 @@ func Assess(ctx context.Context, source string, roots []config.Root) (*Snapshot,
 		Blockers: map[string]int64{}, Warnings: map[string]int64{}, ForcedPause: true,
 	}
 	a := assessment{Snapshot: snap, paths: map[string]string{}, fileIndex: map[string]int{}, exclusions: map[string]string{}, profiles: map[string]int{}, intents: map[string]bool{}}
+	a.scratch = make(map[string]*scratchRecord)
+	a.scratchIDs = make(map[string]bool)
 	for _, name := range collections {
 		a.collection = name
 		snap.records[name] = map[string]string{}
@@ -177,6 +183,7 @@ func Assess(ctx context.Context, source string, roots []config.Root) (*Snapshot,
 			a.block("expected_single_main_settings", "")
 		}
 	}
+	a.reconcileScratch()
 	slices.SortFunc(snap.Files, func(a, b File) int { return cmp.Compare(a.ID, b.ID) })
 	slices.SortFunc(snap.Jobs, func(a, b Job) int { return cmp.Compare(a.ID, b.ID) })
 	snap.Report.Manifest.ProjectionHash = snap.projectionHash()

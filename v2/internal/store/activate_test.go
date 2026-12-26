@@ -12,6 +12,38 @@ import (
 	"squeezarr/v2/internal/storage"
 )
 
+func TestActivationPreservesArchivedScratchAndProbe(t *testing.T) {
+	ctx := t.Context()
+	source, fixture := legacyFixture(t, 1)
+	files := `[{"fileId":"original","status":"failed","path":"/v1/movie.mkv","size":200},
+		{"fileId":"scratch","status":"ignored","path":"/v1/.movie.transcodetmp.job.gen.mkv","size":5}]`
+	jobs := `[{"jobId":"job","type":"TRANSCODE_FILE","status":"failed","lifecyclePhase":"failed","finishedAt":1,
+		"payload":{"fileId":"original","settingId":"default-hevc"},"taskGenerationId":"gen","outputMode":"overwrite",
+		"preparedOutputPath":"/v1/.movie.transcodetmp.job.gen.mkv","finalOutputPath":"/v1/movie.mkv"},
+		{"jobId":"probe","type":"PROBE_FILE","payload":{"fileId":"scratch"},"status":"done","finishedAt":2}]`
+	require(t, os.WriteFile(filepath.Join(source, "files.json"), []byte(files), 0600))
+	require(t, os.WriteFile(filepath.Join(source, "jobs.json"), []byte(jobs), 0600))
+	snap, err := legacy.Assess(ctx, source, fixture.Roots)
+	require(t, err)
+	target := filepath.Join(t.TempDir(), "review")
+	require(t, ImportLegacy(ctx, target, snap, snap.Report.Digest))
+	require(t, ActivateLegacy(ctx, target, snap, snap.Report.Digest))
+	db, err := Open(ctx, target)
+	require(t, err)
+	defer db.Close()
+	require(t, db.Start(ctx, snap.Roots, []byte("{}")))
+	var ok bool
+	require(t, db.db.QueryRow(`SELECT paused=1 AND
+	  (SELECT count(*) FROM legacy_records)=5 AND
+	  (SELECT count(*) FROM files)=1 AND (SELECT count(*) FROM jobs)=1 AND
+	  EXISTS(SELECT 1 FROM artifacts WHERE file_id='original' AND role='legacy_scratch'
+	    AND path='.movie.transcodetmp.job.gen.mkv' AND released_at=0)
+	  FROM settings`).Scan(&ok))
+	if !ok || db.ReviewOnly() {
+		t.Fatal("history, exclusion or pause lost")
+	}
+}
+
 func TestActivationRequiresFrozenSourceAndStoppedReview(t *testing.T) {
 	ctx := t.Context()
 	source, snap := legacyFixture(t, 3)
