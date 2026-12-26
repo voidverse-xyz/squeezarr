@@ -38,7 +38,7 @@ The tables describe the binary. A Compose file passes only the variables listed 
 | `CONFIG_DIR`, `FRONTEND_DIR`                      | Local state in `/config` and static client in `/app/web`. Only the monitor owns the catalog.                                                            |
 | `DATA_DIR`, `SQUEEZARR_ROOT_MARKER`               | Single physical root and expected marker. The logical ID is `media` and the virtual prefix is `/data`.                                                  |
 | `SQUEEZARR_ROOTS`                                 | Optional JSON array of 1 to 64 nonoverlapping root definitions. Overrides the single-root settings.                                                     |
-| `SQUEEZARR_PUBLICATION`                           | `disabled` by default. `adjacent` permits new adjacent outputs. `controlled` also permits verified replacement, rollback and explicit deletion.         |
+| `SQUEEZARR_PUBLICATION`                           | `disabled` by default. `adjacent` permits new adjacent outputs. `controlled` also permits verified replacement, rollback and local deletion.         |
 | `SQUEEZARR_RETENTION_DAYS`                        | 0 to 3650 days. Zero removes the original backup after successful replacement and commit. Positive values permit rollback before the recorded deadline. |
 | `SQUEEZARR_LOCAL_SLOTS`, `SQUEEZARR_WORKER_SLOTS` | Local encode slots from 0 to 16 and remote slots from 1 to 16. Both default to 1. The monitor always needs functioning local verification tools.        |
 | `SQUEEZARR_SCRATCH_DIR`                           | Private local encode directory, default `/scratch`. Keep it outside media and configuration.                                                            |
@@ -76,14 +76,14 @@ For a shared-spool worker, use [compose.worker.yaml](../compose.worker.yaml). Se
 
 ## Processing and retention
 
-The supplied monitor Compose file deliberately fixes publication to `disabled`. For a writable synthetic rehearsal, use the dedicated lab first. Any custom write-enabled configuration needs both an explicit publication mode and a writable, enrolled local media bind. A read-write bind alone never grants application authority.
+Both supplied monitor templates default to `SQUEEZARR_PUBLICATION=disabled` and `SQUEEZARR_MEDIA_READ_ONLY=true`. Publication requires an explicit mode and a writable, enrolled media bind. Use the dedicated lab first.
 
 Review the default H.265 + AAC adjacent rule before adding another profile. For the strict policies, disable any broader matching rule, preview both templates, and verify the virtual prefixes. Movies use HEVC 10-bit CRF 20 and TV uses CRF 22. Both use the slow preset, copy other streams and require confirmed SDR H.264 MKVs and a smaller verified result. Unknown or conflicting metadata must stay excluded. Unsupported hardware plans need an explicit compatible software fallback. GPU access is currently blocked.
 
 - **Pause** stops new assignments. An active job can finish. Stop individual work before its irreversible publication boundary. Requeue requires current source evidence. A held scan needs an explicit rescan once its cause is fixed.
 - **Replacement** checks the exact input and candidate, then records intent, protects the old copy, publishes without clobbering another occupant and commits the result. A manual replacement uses a fresh copy of a verified adjacent result. The adjacent copy remains separate.
 - **Rollback** requires a paused queue, a current retained pair and no unfinished work for the file. The restored source stays stopped. The displaced encode remains protected until the original expiry. A past deadline does not release the requeue or deletion guard until cleanup succeeds. Maintenance can continue while processing is paused.
-- **Deletion** requires controlled mode and a pause. Inspect the exact list of names and sizes. A confirmation expires in five minutes, authorizes only that version and scope, and cannot be reused. A source removal includes tracked outputs. Removal of one output preserves the source. Deletion and expired backups require independent backups for recovery.
+- **Deletion** requires a supported local filesystem, controlled mode and a pause. Inspect the exact list of names and sizes. A confirmation expires in five minutes, authorizes only that version and scope, and cannot be reused. A source removal includes tracked outputs. Removal of one output preserves the source. Deletion and expired backups require independent backups for recovery.
 - **Space accounting** separates current source bytes, signed historical change, adjacent files, retained copies and verified savings after cleanup. A planned reduction is not necessarily space returned to the filesystem. Byte totals travel as decimal strings and display in powers of 1024 from B through PB.
 
 ### When processing stops
@@ -96,7 +96,26 @@ Review the default H.265 + AAC adjacent rule before adding another profile. For 
 | Recovery mode required                     | Keep the group fenced. Confirm the original enrollment and journal, then restart with the original publication permissions on that same test volume.                                                                                                                                                                                               |
 | Unresolved journal or replacement conflict | Stop writers. Preserve the full catalog, private stages, backup copies and all candidate paths. Confirm original and output digests and journal direction before any repair. Ambiguous cases require manual review. A successful marker check alone cannot release them.                                                                           |
 
-The local database needs a single monitor, a reliable local filesystem and working directory locks. The media sandbox requires Linux Landlock, seccomp, descriptor-relative access and supported FFmpeg tools. Publication additionally checks the filesystem type, directory synchronization, no-replace moves and file leases. A live mount change stops an operation. A new container can reopen the same enrolled volume only when the directory and file evidence still agree. SMB, NFS, FUSE and unknown targets remain outside the write allowlist.
+The local database needs a single monitor, a reliable local filesystem and working directory locks. The media sandbox requires Linux Landlock, seccomp, descriptor-relative access and supported FFmpeg tools. Publication additionally checks the filesystem type, directory synchronization, no-replace moves and file leases. A live mount change stops an operation. A new container can reopen the same enrolled volume only when the directory and file evidence still agree. NFS, FUSE and unknown targets remain outside the write allowlist.
+
+## SMB media
+
+Use an isolated test folder first. Mount the SMB share on the Linux host, then bind the enrolled directory into the monitor. Squeezarr uses the mounted filesystem and never needs NAS credentials. Keep the SQLite catalog, monitor scratch and worker scratch on local disks. Budget space for the complete encode on scratch and for a second file alongside the original on the NAS.
+
+1. Use SMB 3 with `cache=strict` or `cache=none`, byte-range locks and strict sync. Avoid `nobrl`, `nostrictsync` and loose caching. Use stable file IDs and the default one-second or shorter attribute and close timeouts. The monitor checks mount options and exercises exclusive creation, direct reads, file leases, locks, flushes, and no-replace renames before encoding. Unsupported operations or insufficient space can hold the whole storage group.
+2. Keep the media read-only on workers. Give the monitor UID permission to read, create, rename and remove files in the test directory. Use a unique enrollment marker. Only one monitor should manage a share. Exclude other writers, including download clients and library organizers, during replacement. Locks cannot prevent all external directory changes. See [Linux file locking over SMB](https://man7.org/linux/man-pages/man2/flock.2.html).
+3. Both monitor Compose files default to read-only media and disabled publication. For a first test, set these values in the monitor environment and recreate the monitor with the same Compose project.
+
+   ```dotenv
+   SQUEEZARR_MEDIA_READ_ONLY=false
+   SQUEEZARR_PUBLICATION=adjacent
+   ```
+
+4. Confirm the original is unchanged and the new output plays correctly. To permit manual replacement or a profile configured for overwrite, select `SQUEEZARR_PUBLICATION=controlled`. Set `SQUEEZARR_RETENTION_DAYS` to a positive number for rollback. The default of zero removes the backup after the verified commit. Keep independent backups. Explicit deletion through the removal API remains disabled on SMB.
+
+The monitor verifies the scratch video before transfer. It copies the bytes to a new private file in the destination directory, flushes and closes it, then reopens it for direct reads. Size and SHA-256 must match the verified candidate. The monitor rechecks the source and stage before a no-replace move, then checks the installed bytes before committing. Replacement uses two moves, so the original pathname can briefly be absent. The journal and temporary backup protect that interval.
+
+After a disconnect the monitor waits for two healthy samples at least ten seconds apart before retrying deferred recovery. It checks the durable journal against the enrolled directory and file proofs. An interrupted replacement rolls back before commit. A committed replacement resumes cleanup. Unverified partial uploads stay under their private `.squeezarr-*.stage` names and are excluded from scans. A retry starts from the source. Check available space before retrying repeatedly. If identities conflict or the mount changed, preserve all copies and inspect the journal before intervening. Never create a new enrollment marker to clear a hold.
 
 ## Offline backup and restore
 

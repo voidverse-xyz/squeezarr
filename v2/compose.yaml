@@ -28,7 +28,7 @@ services:
       SQUEEZARR_RUNNER_TOKEN: ${SQUEEZARR_RUNNER_TOKEN:?set an independent worker token}
       SQUEEZARR_ROOT_MARKER: ${SQUEEZARR_ROOT_MARKER:?set the enrolled media marker}
       SQUEEZARR_LOCAL_SLOTS: ${SQUEEZARR_LOCAL_SLOTS:-1}
-      SQUEEZARR_PUBLICATION: disabled
+      SQUEEZARR_PUBLICATION: ${SQUEEZARR_PUBLICATION:-disabled}
       SQUEEZARR_RETENTION_DAYS: ${SQUEEZARR_RETENTION_DAYS:-0}
     volumes:
       - catalog:/config
@@ -36,7 +36,7 @@ services:
       - type: bind
         source: ${SQUEEZARR_MEDIA_DIR:?select an enrolled test library}
         target: /data
-        read_only: true
+        read_only: ${SQUEEZARR_MEDIA_READ_ONLY:-true}
         bind:
           create_host_path: false
 

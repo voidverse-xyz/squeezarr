@@ -173,6 +173,11 @@ func (r Remover) open(ctx context.Context, j *RemovalJournal, initial bool) (*re
 	if err != nil {
 		return nil, err
 	}
+	// SMB publication grants no authority for multi-file destructive removal.
+	if d.smb {
+		d.close()
+		return nil, ErrUnsupported
+	}
 	if p.DirectoryID != "" && p.DirectoryID != d.id {
 		d.close()
 		return nil, ErrMountChanged

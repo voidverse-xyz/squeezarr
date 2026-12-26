@@ -48,5 +48,5 @@ The Go process keeps coordination local and uses typed interfaces at executor an
 
 - Use the [v2 contract](api/openapi.yaml) for new clients. The [v1 compatibility guide](docs/compatibility.md) lists supported calls, response limits and commands requiring an upgrade.
 - A fresh install preserves three built-in profiles. The enabled H.265 + AAC default writes adjacent outputs when publication is allowed. The strict Movies and TV templates are separately selected overwrite policies. Review every enabled rule before processing.
-- This build permits controlled writes only on supported local Linux filesystems. SMB write safety and GPU execution remain open. A successful lab run does not authorize a production migration or media change.
+- The monitor can publish to [supported SMB 3 mounts](docs/operations.md#smb-media) and local Linux filesystems. Mounts are read-only by default in Compose. Keep the SQLite catalog and scratch storage local. Hardware encoding remains unsupported.
 - Imported and restored catalogs open for review with processing disabled. The [import guide](cmd/squeezarr-import/README.md) covers separate offline activation of an independently verified v1 import. Activation preserves a pause and retires pending legacy work. Restored backups stay in review mode.

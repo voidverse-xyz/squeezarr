@@ -49,21 +49,20 @@ func Preflight(ctx context.Context, root config.Root, source string, overwrite b
 		return err
 	}
 	if overwrite {
-		if err := lease(file); err != nil {
+		if err := d.lease(file); err != nil {
 			return err
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return d.challenge()
+	return d.challenge(ctx)
 }
 
 // Exercise the exact no-replace rename, read lease and directory barriers
 // using a disposable challenge. Its random name and contents cannot alias
 // an existing source. A conflicting identity is always left for review.
-func (d *directory) challenge() error {
-	ctx := context.Background()
+func (d *directory) challenge(ctx context.Context) error {
 	key := newID()
 	name := ".squeezarr-check-" + key
 	moved := name + ".moved"
@@ -84,6 +83,12 @@ func (d *directory) challenge() error {
 	}
 	if err = w.Close(); err != nil {
 		return err
+	}
+	if d.smb {
+		proof, err = d.closedProof(ctx, name, proof)
+		if err != nil {
+			return err
+		}
 	}
 	proof.Digest = fmt.Sprintf("%x", sha256.Sum256([]byte(key)))
 	o, err := d.selectFile(ctx, name, proof, true, false)

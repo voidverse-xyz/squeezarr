@@ -7,10 +7,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"squeezarr/v2/internal/config"
 	"squeezarr/v2/internal/engine"
 	"squeezarr/v2/internal/media"
+	"squeezarr/v2/internal/publication"
+	"squeezarr/v2/internal/storage"
 	"squeezarr/v2/internal/store"
 )
 
@@ -42,7 +45,14 @@ func TestRealProcessing(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			m := testMonitor(t, engine.Engine{})
+			base := os.Getenv("SQUEEZARR_TEST_SMB_DIR")
+			if base != "" {
+				useSMB(t, m, base)
+			}
 			name, before := synthetic(t, m)
+			if base != "" {
+				time.Sleep(1500 * time.Millisecond)
+			}
 			m.mode = config.Controlled
 			policy := media.ProductionProfiles()[0]
 			switch scenario {
@@ -186,4 +196,16 @@ func TestRealProcessing(t *testing.T) {
 			}
 		})
 	}
+}
+
+func useSMB(t *testing.T, m *Monitor, base string) {
+	t.Helper()
+	if ok, err := publication.OnSMB(base); err != nil || !ok {
+		t.Fatal("expected an SMB test mount", err)
+	}
+	dir, err := os.MkdirTemp(base, "scheduler-")
+	check(t, err)
+	t.Cleanup(func() { check(t, os.RemoveAll(dir)) })
+	m.Roots[0].Path = dir
+	check(t, os.WriteFile(filepath.Join(dir, storage.MarkerName), []byte(m.Roots[0].Marker), 0600))
 }

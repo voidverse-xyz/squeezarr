@@ -22,7 +22,8 @@ services:
             SQUEEZARR_PASSWORD: ${SQUEEZARR_PASSWORD:-}
             SQUEEZARR_PASSWORDLESS: ${SQUEEZARR_PASSWORDLESS:-false}
             SQUEEZARR_RUNNER_TOKEN: ${SQUEEZARR_RUNNER_TOKEN:?use the existing worker token}
-            SQUEEZARR_PUBLICATION: disabled
+            SQUEEZARR_PUBLICATION: ${SQUEEZARR_PUBLICATION:-disabled}
+            SQUEEZARR_RETENTION_DAYS: ${SQUEEZARR_RETENTION_DAYS:-0}
             SQUEEZARR_LOCAL_SLOTS: ${SQUEEZARR_LOCAL_SLOTS:-1}
             CONFIG_DIR: /config/catalog
         volumes:
@@ -31,13 +32,13 @@ services:
             - type: bind
               source: ${SQUEEZARR_MOVIES_DIR:?select the enrolled movies directory}
               target: /data/movies
-              read_only: true
+              read_only: ${SQUEEZARR_MEDIA_READ_ONLY:-true}
               bind:
                   create_host_path: false
             - type: bind
               source: ${SQUEEZARR_TV_DIR:?select the enrolled TV directory}
               target: /data/tv
-              read_only: true
+              read_only: ${SQUEEZARR_MEDIA_READ_ONLY:-true}
               bind:
                   create_host_path: false
 

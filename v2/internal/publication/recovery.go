@@ -10,7 +10,7 @@ import (
 // A reservation with an unidentified partial file must be reviewed manually.
 func (p Publisher) Abort(ctx context.Context, j Journal) (Journal, error) {
 	switch j.Phase {
-	case Reserved, Staged, RemovingStage:
+	case Reserved, Uploading, Staged, RemovingStage:
 		return p.Reconcile(ctx, j)
 	default:
 		return j, ErrInvalid
@@ -35,7 +35,7 @@ func (p Publisher) Reconcile(ctx context.Context, j Journal) (Journal, error) {
 	switch j.Phase {
 	case Committed, RemovingBackup:
 		err = p.resumeCleanup(ctx, d, &j)
-	case Reserved, Staged, Claimed, RemovingStage:
+	case Reserved, Uploading, Staged, Claimed, RemovingStage:
 		err = p.retire(ctx, d, &j)
 	case MovingOriginal, BackedUp, Promoting, Published, Withdrawing, Restoring:
 		err = p.restore(ctx, d, &j)
@@ -90,6 +90,11 @@ func (p Publisher) retire(ctx context.Context, d *directory, j *Journal) error {
 		return err
 	}
 	defer original.close()
+	if j.Phase == Uploading {
+		// The exclusive stage may be incomplete. Keep its private name as
+		// evidence and retry only from the revalidated, untouched original.
+		return p.completeRollback(ctx, d, j, original)
+	}
 	absent, err := d.absent(j.Stage)
 	if err != nil {
 		return err

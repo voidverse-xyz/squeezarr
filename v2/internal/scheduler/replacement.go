@@ -74,7 +74,8 @@ func (m *Monitor) replace(ctx context.Context, t store.Task, r config.Root, root
 	if err != nil {
 		return storageFault{storage.Reason(err)}
 	}
-	defer source.Close()
+	closeSource := sync.OnceValue(source.Close)
+	defer closeSource()
 	digest, err := publication.Digest(ctx, source)
 	if err != nil || digest != j.Original.Digest {
 		return store.ErrConflict
@@ -82,6 +83,9 @@ func (m *Monitor) replace(ctx context.Context, t store.Task, r config.Root, root
 	before, err := m.inspect(ctx, source, t.Bytes, digest)
 	if err != nil {
 		return err
+	}
+	if err := closeSource(); err != nil {
+		return storageFault{storage.Reason(err)}
 	}
 	file, err := root.Source(j.Destination, j.Output.Identity)
 	if err != nil {

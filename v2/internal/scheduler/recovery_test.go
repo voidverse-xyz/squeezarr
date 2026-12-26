@@ -1,6 +1,8 @@
 package scheduler
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -8,11 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"golang.org/x/sys/unix"
 	"squeezarr/v2/internal/config"
 	"squeezarr/v2/internal/engine"
 	"squeezarr/v2/internal/media"
 	"squeezarr/v2/internal/publication"
+	"squeezarr/v2/internal/storage"
 	"squeezarr/v2/internal/store"
 )
 
@@ -132,4 +137,98 @@ func TestPublicationHoldRequiresDestinationEvidence(t *testing.T) {
 	if len(entries) != 2 {
 		t.Fatal("destination check leaked scratch files")
 	}
+}
+
+func TestPublicationTransportFailuresHoldStorage(t *testing.T) {
+	for _, err := range []error{unix.EHOSTUNREACH, unix.ETIMEDOUT, unix.ECONNRESET, unix.ENETDOWN, unix.ESTALE, unix.ENOTCONN, unix.EIO} {
+		var fault storageFault
+		if !errors.As(publishError(&os.PathError{Op: "copy", Err: err}), &fault) || !disconnected(err) {
+			t.Fatal("network fault charged to file", err)
+		}
+	}
+	for _, err := range []error{publication.ErrConflict, publication.ErrMountChanged, publication.ErrChanged, storage.ErrWrongMarker} {
+		if disconnected(err) {
+			t.Fatal("unsafe automatic recovery", err)
+		}
+	}
+}
+
+// Lose the acknowledgment for source -> backup and hide only the synthetic
+// root's marker. Neither the failed call nor the first health sample may
+// release the queue or retry the rename.
+func TestSMBReconnectAfterBackup(t *testing.T) {
+	base := os.Getenv("SQUEEZARR_TEST_SMB_DIR")
+	if base == "" {
+		t.Skip("requires a disposable SMB directory")
+	}
+	ctx := t.Context()
+	m := testMonitor(t, engine.Engine{})
+	useSMB(t, m, base)
+	m.mode = config.Controlled
+	root := m.Roots[0]
+	name := filepath.Join(root.Path, "clip.mkv")
+	original, encoded := []byte("original video content"), []byte("encoded")
+	check(t, os.WriteFile(name, original, 0600))
+	time.Sleep(1500 * time.Millisecond)
+	scan(t, m)
+	probe, err := m.DB.Claim(ctx, store.Probe, "local")
+	check(t, err)
+	plan := media.Plan{ProfileID: "fixture", OutputMode: media.Overwrite, Extension: "mkv"}
+	check(t, m.DB.CompleteProbe(ctx, *probe, media.Facts{Bytes: probe.Bytes}, 1, []store.Candidate{{Plan: plan}}, ""))
+	task, err := m.DB.Claim(ctx, store.Transcode, "local")
+	check(t, err)
+	candidate := filepath.Join(t.TempDir(), "encoded")
+	check(t, os.WriteFile(candidate, encoded, 0600))
+	f, err := os.Open(candidate)
+	check(t, err)
+	defer f.Close()
+	facts := &media.Facts{Bytes: int64(len(encoded)), Digest: fmt.Sprintf("%x", sha256.Sum256(encoded))}
+	session := store.PublicationSession{Store: m.DB, Task: *task, Verified: facts}
+	pub := m.publisher(root, &session)
+	marker := filepath.Join(root.Path, storage.MarkerName)
+	pub.Save = func(ctx context.Context, j publication.Journal) error {
+		if j.Phase == publication.BackedUp {
+			check(t, os.Rename(marker, marker+".offline"))
+			return unix.EHOSTDOWN
+		}
+		return session.Save(ctx, j)
+	}
+	j, err := pub.Prepare(ctx, publication.Request{Source: task.Path, Identity: task.Identity, Plan: plan, Retention: publication.Zero,
+		SourceDigest: fmt.Sprintf("%x", sha256.Sum256(original)), OutputDigest: facts.Digest, Verified: facts}, f)
+	check(t, err)
+	_, err = pub.Commit(ctx, j)
+	if !errors.Is(err, unix.EHOSTDOWN) {
+		t.Fatal("failed to simulate interruption", err)
+	}
+	err = m.afterError(ctx, j.ID, err)
+	var fault storageFault
+	if !errors.As(err, &fault) || fault.reason != "publication_recovery" {
+		t.Fatal(err)
+	}
+	check(t, m.settleError(ctx, *task, err))
+	check(t, os.Rename(marker+".offline", marker))
+	check(t, m.Check(ctx, root.ID))
+	check(t, m.resumeTransfers(ctx, root.Group))
+	if _, err := os.Stat(name); !os.IsNotExist(err) {
+		t.Fatal("premature recovery", err)
+	}
+	if _, err := m.DB.Epoch(ctx, root.ID); !errors.Is(err, store.ErrHeld) {
+		t.Fatal("lost recovery hold", err)
+	}
+	time.Sleep(10100 * time.Millisecond)
+	check(t, m.Check(ctx, root.ID))
+	check(t, m.resumeTransfers(ctx, root.Group))
+	check(t, m.resumeTransfers(ctx, root.Group))
+	data, err := os.ReadFile(name)
+	check(t, err)
+	if !bytes.Equal(data, original) {
+		t.Fatal("original lost")
+	}
+	prior, err := m.DB.Publication(ctx, j.ID)
+	check(t, err)
+	if !prior.Settled || prior.Journal.Phase != publication.RolledBack {
+		t.Fatal(prior.Journal.Phase)
+	}
+	_, err = m.DB.Epoch(ctx, root.ID)
+	check(t, err)
 }

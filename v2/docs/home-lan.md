@@ -2,7 +2,7 @@
 
 One monitor serves the dashboard and render nodes on the same port. Upgrade the monitor and all render nodes to the **same V2 image**. Keep the original monitor address, published port, worker token, node names and container media paths. V1 workers cannot join V2.
 
-Use an isolated catalog and synthetic media first. Keep the original database and its image for rollback. The supplied templates use read-only media and disable publication. The [two-worker test](../tests/remote/README.md) exercises actual encoding with disposable media.
+Use an isolated catalog and synthetic media first. Keep the original database and its image for rollback. The supplied templates default to read-only media with publication disabled. The [two-worker test](../tests/remote/README.md) exercises actual encoding with disposable media.
 
 ## 1. Distribute one image
 
@@ -56,11 +56,11 @@ For encrypted home mode, supply the monitor TLS certificate and key as described
 ## 5. Check the result
 
 1. Confirm one dashboard, a paused queue, both storage roots, the expected image version and an idle entry for each node under Workers.
-2. With publication disabled, Resume permits scans and probes. Matching transcodes can stay queued. For a disposable **local** write test, use writable sample folders and `SQUEEZARR_PUBLICATION=adjacent` on the monitor only. With local slots set to zero, encoding requires an eligible remote worker.
+2. With publication disabled, Resume permits scans and probes. Matching transcodes can stay queued. For a disposable write test, set `SQUEEZARR_MEDIA_READ_ONLY=false` and `SQUEEZARR_PUBLICATION=adjacent` on the monitor only. With local slots set to zero, encoding requires an eligible remote worker.
 3. Confirm the worker ID on the completed job, an unchanged original and one new adjacent result. Rescan and check that the result never appears as an input. Pause again.
 4. To roll back a test, stop the test workers and monitor with the same Compose files and project names. Keep their volumes. Restart the old version only with its own state and after reconciling any media changes.
 
-**Limits.** The V1 MongoDB volume cannot serve as a V2 SQLite directory. Use the [offline import and activation guide](../cmd/squeezarr-import/README.md) for a separate catalog. SMB and NFS writes remain blocked. Use read-only discovery and probes on those shares. Verify storage behavior and the actual worker network before considering a production change. The sandbox currently supports software encoding only.
+**Limits.** The V1 MongoDB volume cannot serve as a V2 SQLite directory. Use the [offline import and activation guide](../cmd/squeezarr-import/README.md) for a separate catalog. For mounted shares, follow the [SMB checklist](operations.md#smb-media). The monitor settings apply to both media binds. Keep NFS read-only. Verify storage behavior and the actual worker network before considering a production change. The sandbox currently supports software encoding only.
 
 ## Export a stopped V1 snapshot
 

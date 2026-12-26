@@ -23,6 +23,7 @@ const (
 	Zero   = "zero"
 
 	Reserved       = "reserved"
+	Uploading      = "uploading"
 	Staged         = "staged"
 	Claimed        = "claimed"
 	MovingOriginal = "moving_original"
@@ -72,6 +73,7 @@ type Request struct {
 	Identity     string
 	SourceDigest string
 	OutputDigest string
+	Verified     *media.Facts
 	Plan         media.Plan
 	Retention    string
 }
@@ -207,7 +209,10 @@ func (p Publisher) validate(j Journal) error {
 		j.Original.Identity == "" || j.Original.Stable == "" || j.Original.Bytes <= 0 || !validHex(j.Original.Digest, 32) ||
 		j.Output.Bytes <= 0 || !validHex(j.Output.Digest, 32) ||
 		(j.Expired && (j.Mode != media.Overwrite || j.Retention != Retain || (j.Phase != RemovingBackup && j.Phase != Clean))) ||
-		(j.Phase != Reserved && j.Phase != RolledBack && (j.Output.Stable == "" || j.Output.Identity == "")) {
+		(j.Phase != Reserved && j.Phase != Uploading && j.Phase != RolledBack && (j.Output.Stable == "" || j.Output.Identity == "")) {
+		return ErrInvalid
+	}
+	if j.Phase == Uploading && !j.OnSMB() {
 		return ErrInvalid
 	}
 	if j.Mode == media.Overwrite && !p.Controlled {

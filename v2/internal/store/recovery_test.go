@@ -48,3 +48,41 @@ func TestRestartAdmissionIsFencedByAffectedGroupOnly(t *testing.T) {
 	}
 	f.expect(t, false)
 }
+
+func TestOfflinePublicationNeedsHealthAndReconciliation(t *testing.T) {
+	ctx := t.Context()
+	f := makeFixture(t, media.Overwrite)
+	j, err := f.publisher.Prepare(ctx, f.req, f.output)
+	require(t, err)
+	now := f.db.now()
+	f.db.now = func() int64 { return now }
+	p, err := f.db.Publication(ctx, j.ID)
+	require(t, err)
+	require(t, f.db.DeferPublication(ctx, p))
+	require(t, f.db.Suspend(ctx, f.session.Task, "publication_recovery"))
+	for _, root := range []string{"movies", "tv"} {
+		check(t, f.db, root, "")
+	}
+	if ok, err := f.db.CanReconcile(ctx, "storage"); err != nil || ok {
+		t.Fatal("accepted one sample", err)
+	}
+	now += 11000
+	for _, root := range []string{"movies", "tv"} {
+		check(t, f.db, root, "")
+	}
+	if ok, err := f.db.CanReconcile(ctx, "storage"); err != nil || !ok {
+		t.Fatal("did not permit repair", err)
+	}
+	if _, err := f.db.Epoch(ctx, "movies"); !errors.Is(err, ErrHeld) {
+		t.Fatal("admitted before repair", err)
+	}
+	if _, err := f.db.Epoch(ctx, "independent"); err != nil {
+		t.Fatal(err)
+	}
+	f.reconcile(t)
+	require(t, f.db.FinishRecovery(ctx, "storage"))
+	if _, err := f.db.Epoch(ctx, "movies"); err != nil {
+		t.Fatal(err)
+	}
+	f.expect(t, false)
+}

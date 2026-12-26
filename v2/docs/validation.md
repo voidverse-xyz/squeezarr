@@ -2,6 +2,12 @@
 
 Follow the [test guide](testing.md) to repeat the checks. All encoding, replacement, rollback and migration exercises used generated data.
 
+## SMB publication
+
+The [SMB checks](testing.md#optional-smb-integration-checks) ran in an isolated directory on a mounted SMB 3.1.1 share with strict caching. They covered adjacent output, automatic and manual replacement, rollback, retention, policy rejection, modified input, corrupt staged data, a late collision, partial transfer and a lost acknowledgment. The release binary independently encoded a 75-frame sample, replaced it through the API and restored the original SHA-256 with the file stopped.
+
+The disconnect test injected a transport error after moving the original, hid the enrolled test marker and restored it. The monitor waited for two healthy samples before restoring the original. Actual NAS power loss, prolonged network partitions, independent modifying clients and other NAS implementations remain untested.
+
 ## Home LAN candidate
 
 - All 13 Go test packages passed with the race detector, media fixtures and large import enabled. There were 591 passing tests and subtests with zero skips. Formatting, vet, TypeScript, production web build and 51 web tests passed.

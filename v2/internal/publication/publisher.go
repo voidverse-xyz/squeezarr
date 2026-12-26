@@ -20,8 +20,8 @@ func newID() string {
 
 // Prepare copies the encoded file into a fresh monitor-owned inode on the
 // destination filesystem. The caller retains the encoded descriptor. It must
-// provide an independently established content digest and verify
-// the staged copy via OpenStage before calling Commit.
+// provide an independently established content digest. Verify local stages
+// via OpenStage. SMB requires verified scratch bytes before transfer.
 func (p Publisher) Prepare(ctx context.Context, req Request, encoded *os.File) (Journal, error) {
 	j := Journal{
 		ID: newID(), RootID: p.Root.ID, Source: req.Source, Mode: req.Plan.OutputMode,
@@ -61,6 +61,9 @@ func (p Publisher) Prepare(ctx context.Context, req Request, encoded *os.File) (
 		return j, err
 	}
 	defer d.close()
+	if d.smb && (req.Verified == nil || req.Verified.Digest != req.OutputDigest || req.Verified.Bytes != input.Bytes) {
+		return j, ErrInvalid
+	}
 	if err := d.lock(); err != nil {
 		return j, err
 	}
@@ -90,7 +93,7 @@ func (p Publisher) Prepare(ctx context.Context, req Request, encoded *os.File) (
 	if err := source.check(d, j.Source, false); err != nil {
 		return j, err
 	}
-	if err := d.stage(ctx, &j, encoded); err != nil {
+	if err := p.stage(ctx, d, &j, encoded); err != nil {
 		return j, err
 	}
 	if err := source.check(d, j.Source, false); err != nil {
@@ -103,7 +106,7 @@ func (p Publisher) Prepare(ctx context.Context, req Request, encoded *os.File) (
 	return j, err
 }
 
-func (d *directory) stage(ctx context.Context, j *Journal, encoded *os.File) error {
+func (p Publisher) stage(ctx context.Context, d *directory, j *Journal, encoded *os.File) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -111,7 +114,15 @@ func (d *directory) stage(ctx context.Context, j *Journal, encoded *os.File) err
 	if err != nil {
 		return err
 	}
-	digest, err := copyAndHash(ctx, encoded, file)
+	if d.smb {
+		// Record successful exclusive creation before sending any bytes. Recovery
+		// never publishes or unlinks a transfer without a verified receipt.
+		if err := p.record(ctx, j, Uploading); err != nil {
+			file.Close()
+			return err
+		}
+	}
+	digest, err := CopyAndHash(ctx, encoded, file)
 	if err == nil && digest != j.Output.Digest {
 		err = ErrChanged
 	}
@@ -134,6 +145,12 @@ func (d *directory) stage(ctx context.Context, j *Journal, encoded *os.File) err
 	}
 	if err := d.file.Sync(); err != nil {
 		return err
+	}
+	if d.smb {
+		proof, err = d.closedProof(ctx, j.Stage, proof)
+		if err != nil {
+			return err
+		}
 	}
 	proof.Digest = digest
 	// The worker may still have a writer to encoded. Only the new inode is
@@ -224,6 +241,13 @@ func (p Publisher) Commit(ctx context.Context, j Journal) (Journal, error) {
 	if err := d.move(ctx, output, j.Stage, j.Destination); err != nil {
 		return j, err
 	}
+	if d.smb {
+		// Keep the original at its backup name until the installed bytes
+		// match too. Never spend a full-file read between the two renames.
+		if err := output.verifyBytes(ctx, d, j.Destination); err != nil {
+			return j, err
+		}
+	}
 	j.Output = output.proof
 	if err := p.record(ctx, &j, Published); err != nil {
 		return j, err
@@ -258,6 +282,11 @@ func (p Publisher) finish(ctx context.Context, d *directory, j *Journal, origina
 		return err
 	}
 	if j.Mode == media.Overwrite && (j.Retention == Zero || j.Expired) {
+		if d.smb {
+			if err := output.verifyBytes(ctx, d, j.Destination); err != nil {
+				return err
+			}
+		}
 		if j.Phase == Committed {
 			if err := p.record(ctx, j, RemovingBackup); err != nil {
 				return err

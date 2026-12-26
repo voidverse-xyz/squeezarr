@@ -70,7 +70,8 @@ func (m *Monitor) transcode(ctx context.Context, t store.Task, r config.Root, ro
 	if err != nil {
 		return storageFault{storage.Reason(err)}
 	}
-	defer source.Close()
+	closeSource := sync.OnceValue(source.Close)
+	defer closeSource()
 	limit, err := outputBudget(t.Bytes)
 	if err != nil {
 		return err
@@ -111,6 +112,9 @@ func (m *Monitor) transcode(ctx context.Context, t store.Task, r config.Root, ro
 			_ = m.DB.Record(ctx, "warn", "worker_cleanup", t.RootID, t.WorkerID)
 		}
 	}()
+	if err := closeSource(); err != nil {
+		return storageFault{storage.Reason(err)}
+	}
 	if err := m.DB.Current(ctx, t); err != nil {
 		return err
 	}
@@ -309,4 +313,30 @@ func (m *Monitor) reporter(ctx context.Context, t store.Task) (func(engine.Progr
 		default:
 		}
 	}, func() { close(samples); <-done }
+}
+
+// Keep a worker's writable inode out of both the decoder and the NAS transfer.
+func (m *Monitor) privateCandidate(ctx context.Context, out remote.Output) (*os.File, error) {
+	free, err := freeSpace(m.scratch)
+	if err != nil || out.Bytes <= 0 || out.Bytes > free-freeReserve {
+		return nil, remote.ErrCapacity
+	}
+	info, err := storage.Inspect(out.File)
+	if err != nil || info.Bytes != out.Bytes {
+		return nil, publishError(publication.ErrChanged)
+	}
+	fd, err := scratchFD(m.scratch)
+	if err != nil {
+		return nil, remote.ErrStorage
+	}
+	w := os.NewFile(uintptr(fd), "verification")
+	defer w.Close()
+	digest, err := publication.CopyAndHash(ctx, out.File, w)
+	if err != nil {
+		return nil, publishError(err)
+	}
+	if digest != out.SHA256 {
+		return nil, publishError(publication.ErrChanged)
+	}
+	return os.Open(fmt.Sprintf("/proc/self/fd/%d", fd))
 }

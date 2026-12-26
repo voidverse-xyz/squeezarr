@@ -50,3 +50,20 @@ func (s *Store) FinishRecovery(ctx context.Context, group string) error {
 		return nil
 	})
 }
+
+// DeferPublication fences the whole group before retrying an interrupted SMB
+// journal. Unlike an identity conflict, transport loss can clear after two
+// fresh health samples. Admission stays closed until FinishRecovery.
+func (s *Store) DeferPublication(ctx context.Context, p Publication) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if err := changed(tx.Exec(`UPDATE roots SET reconciling=1
+			WHERE active AND storage_group IN (
+				SELECT r.storage_group FROM publications p
+				JOIN files f ON f.id=p.file_id JOIN roots r ON r.id=f.root_id
+				WHERE p.id=? AND p.file_id=? AND f.root_id=? AND p.settled_at=0 AND NOT p.needs_review
+			)`, p.Journal.ID, p.Task.FileID, p.Task.RootID)); err != nil {
+			return err
+		}
+		return s.hold(tx, p.Task.RootID, "publication_recovery")
+	})
+}

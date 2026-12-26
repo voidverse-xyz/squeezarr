@@ -50,6 +50,7 @@ type Monitor struct {
 	relay         bool
 	backoff       map[string]time.Time
 	checks        map[string]bool
+	interrupted   map[string]map[string]bool
 	workerControl sync.Mutex
 	manual        chan store.Task
 	manualSlot    chan struct{}
@@ -60,7 +61,7 @@ func New(db *store.Store, roots []config.Root, inspection Inspector, name, versi
 	return &Monitor{
 		DB: db, Roots: roots, inspection: inspection,
 		mode: config.Disabled, backoff: map[string]time.Time{},
-		active: make(map[string]operation), checks: map[string]bool{},
+		active: make(map[string]operation), checks: map[string]bool{}, interrupted: make(map[string]map[string]bool),
 		manual: make(chan store.Task, 1), manualSlot: make(chan struct{}, 1), verification: make(chan struct{}, 2),
 		local: Worker{ID: "local", Name: name, Status: "checking", Version: version},
 		wake:  make(chan struct{}, 1), schedule: make(chan struct{}, 1),
@@ -290,8 +291,11 @@ func (m *Monitor) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var group sync.WaitGroup
 	defer func() { cancel(); group.Wait() }()
+	watched := make(map[string]bool)
 	for _, r := range m.Roots {
-		group.Go(func() { m.watchRoot(ctx, r.ID) })
+		leader := !watched[r.Group]
+		watched[r.Group] = true
+		group.Go(func() { m.watchRoot(ctx, r.ID, r.Group, leader) })
 	}
 	for _, name := range pending {
 		group.Go(func() { m.recoverGroup(ctx, name) })
@@ -318,12 +322,17 @@ func (m *Monitor) Run(ctx context.Context) error {
 	return nil
 }
 
-func (m *Monitor) watchRoot(ctx context.Context, id string) {
+func (m *Monitor) watchRoot(ctx context.Context, id, group string, leader bool) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
 		if err := m.Check(ctx, id); err != nil && ctx.Err() == nil && !errors.Is(err, store.ErrStale) {
 			slog.Error("storage health check failed", "root", id)
+		}
+		if leader {
+			if err := m.resumeTransfers(ctx, group); err != nil && ctx.Err() == nil {
+				slog.Error("SMB recovery pending", "group", group, "error", err)
+			}
 		}
 		select {
 		case <-ctx.Done():

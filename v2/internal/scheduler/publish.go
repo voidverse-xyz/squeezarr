@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -34,10 +35,34 @@ func (m *Monitor) publish(ctx context.Context, t store.Task, root config.Root, p
 	if m.retentionDays > 0 {
 		retention = publication.Retain
 	}
+	smb, err := publication.OnSMB(root.Path)
+	if err != nil {
+		return storageFault{storage.Reason(err)}
+	}
+	candidate := out.File
+	if smb {
+		// Local encodes and relayed outputs already have private scratch.
+		// Isolate a shared worker file or a selected adjacent output first.
+		if t.ManualResult != "" || (t.WorkerID != "local" && !m.relay) {
+			candidate, err = m.privateCandidate(ctx, out)
+			if err != nil {
+				return err
+			}
+			defer candidate.Close()
+		}
+		facts, err := m.verifyCandidate(ctx, candidate, plan, before, out.Bytes, out.SHA256)
+		if err != nil {
+			return m.verificationFailure(ctx, t, root, facts, err)
+		}
+		if err := m.DB.Current(ctx, t); err != nil {
+			return err
+		}
+		session.Verified = &facts
+	}
 	j, err := publisher.Prepare(ctx, publication.Request{
 		Source: t.Path, Identity: t.Identity, SourceDigest: before.Digest,
-		OutputDigest: out.SHA256, Plan: plan, Retention: retention,
-	}, out.File)
+		OutputDigest: out.SHA256, Plan: plan, Retention: retention, Verified: session.Verified,
+	}, candidate)
 	if err != nil {
 		return m.afterError(ctx, j.ID, err)
 	}
@@ -45,37 +70,24 @@ func (m *Monitor) publish(ctx context.Context, t store.Task, root config.Root, p
 	if err := out.Close(); err != nil {
 		return m.afterError(ctx, j.ID, err)
 	}
-	stage, err := publisher.OpenStage(ctx, j)
-	if err != nil {
-		return m.afterError(ctx, j.ID, err)
+	if !j.OnSMB() {
+		stage, err := publisher.OpenStage(ctx, j)
+		if err != nil {
+			return m.afterError(ctx, j.ID, err)
+		}
+		after, err := m.verifyCandidate(ctx, stage, plan, before, j.Output.Bytes, j.Output.Digest)
+		stage.Close()
+		if err != nil {
+			if ctx.Err() != nil {
+				return m.afterError(ctx, j.ID, ctx.Err())
+			}
+			if _, abortErr := publisher.Abort(ctx, j); abortErr != nil {
+				return m.afterError(ctx, j.ID, abortErr)
+			}
+			return m.verificationFailure(ctx, t, root, after, err)
+		}
+		session.Verified = &after
 	}
-	after, err := m.inspect(ctx, stage, j.Output.Bytes, j.Output.Digest)
-	stage.Close()
-	if err == nil {
-		err = media.Verify(plan, before, after)
-	}
-	if err != nil {
-		// Recovery reads the last durable phase, even when cancellation raced
-		// with staging. It never deletes a partial file with unproven identity.
-		if ctx.Err() != nil {
-			return m.afterError(ctx, j.ID, ctx.Err())
-		}
-		if _, abortErr := publisher.Abort(ctx, j); abortErr != nil {
-			return m.afterError(ctx, j.ID, abortErr)
-		}
-		if errors.Is(err, engine.ErrStorage) || errors.Is(err, engine.ErrUnavailable) || errors.Is(err, engine.ErrIsolation) {
-			return err
-		}
-		if err := sameSource(root, t); err != nil {
-			return err
-		}
-		reason := "verification_failed"
-		if code, ok := media.RejectedBy(err); ok {
-			reason = code
-		}
-		return m.DB.Reject(ctx, t, reason, after.Bytes)
-	}
-	session.Verified = &after
 	if err := m.DB.Stage(ctx, t, store.Publishing); err != nil {
 		return m.afterError(ctx, j.ID, err)
 	}
@@ -85,14 +97,38 @@ func (m *Monitor) publish(ctx context.Context, t store.Task, root config.Root, p
 	return nil
 }
 
+func (m *Monitor) verifyCandidate(ctx context.Context, f *os.File, plan media.Plan, before media.Facts, size int64, digest string) (media.Facts, error) {
+	after, err := m.inspect(ctx, f, size, digest)
+	if err == nil {
+		err = media.Verify(plan, before, after)
+	}
+	return after, err
+}
+
+func (m *Monitor) verificationFailure(ctx context.Context, t store.Task, root config.Root, after media.Facts, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, engine.ErrStorage) || errors.Is(err, engine.ErrUnavailable) || errors.Is(err, engine.ErrIsolation) {
+		return err
+	}
+	if err := sameSource(root, t); err != nil {
+		return err
+	}
+	reason := "verification_failed"
+	if code, ok := media.RejectedBy(err); ok {
+		reason = code
+	}
+	return m.DB.Reject(ctx, t, reason, after.Bytes)
+}
+
 func publishError(err error) error {
 	switch {
 	case errors.Is(err, publication.ErrUnsupported), errors.Is(err, publication.ErrLease), errors.Is(err, unix.EOPNOTSUPP):
 		return storageFault{"publication_unsupported"}
 	case errors.Is(err, publication.ErrChanged), errors.Is(err, publication.ErrConflict):
 		return storageFault{"source_changed"}
-	case errors.Is(err, unix.EROFS), errors.Is(err, unix.ENOSPC), errors.Is(err, unix.EDQUOT), errors.Is(err, unix.EIO),
-		errors.Is(err, unix.EHOSTDOWN), errors.Is(err, unix.ENOENT), errors.Is(err, unix.EACCES):
+	case disconnected(err), errors.Is(err, unix.EROFS), errors.Is(err, unix.ENOSPC), errors.Is(err, unix.EDQUOT), errors.Is(err, unix.ENOENT), errors.Is(err, unix.EACCES):
 		return storageFault{storage.Reason(err)}
 	default:
 		return err
@@ -120,7 +156,7 @@ func (m *Monitor) afterError(ctx context.Context, id string, cause error) error 
 			// the hold in a separate transaction even after that deadline.
 			hold, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer done()
-			if err := m.DB.RequireRecovery(hold, p); err != nil {
+			if err := m.holdPublication(hold, p, err); err != nil {
 				return err
 			}
 			return storageFault{"publication_recovery"}
@@ -161,7 +197,7 @@ func (m *Monitor) recoverPublications(ctx context.Context, group string) error {
 				if errors.Is(err, errRecoveryMode) || ctx.Err() != nil {
 					return err
 				}
-				if err := m.DB.RequireRecovery(ctx, p); err != nil {
+				if err := m.holdPublication(ctx, p, err); err != nil {
 					return err
 				}
 			}

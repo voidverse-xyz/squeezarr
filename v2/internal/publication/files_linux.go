@@ -23,6 +23,7 @@ type directory struct {
 	path  string
 	id    string
 	mount uint64
+	smb   bool
 }
 
 func openDirectory(root config.Root, path string) (*directory, error) {
@@ -48,9 +49,9 @@ func (d *directory) identify() error {
 	if err := unix.Fstatfs(d.fd(), &fs); err != nil {
 		return err
 	}
-	// Network shares, FUSE and unknown filesystems require separate durability
-	// and writer-exclusion evidence. A writable mount alone is insufficient.
-	switch fs.Type {
+	switch uint32(fs.Type) {
+	case unix.CIFS_SUPER_MAGIC, unix.SMB2_SUPER_MAGIC:
+		d.smb = true
 	case unix.EXT4_SUPER_MAGIC, unix.XFS_SUPER_MAGIC, unix.BTRFS_SUPER_MAGIC, unix.OVERLAYFS_SUPER_MAGIC, unix.TMPFS_MAGIC:
 	default:
 		return ErrUnsupported
@@ -69,6 +70,12 @@ func (d *directory) identify() error {
 	// and full content digests before a rename or removal.
 	d.mount = st.Mnt_id
 	d.id = fmt.Sprintf("%x/%d/%d/%d/%d/%d", sha256.Sum256([]byte(d.root.Marker)), st.Dev_major, st.Dev_minor, st.Ino, st.Btime.Sec, st.Btime.Nsec)
+	if d.smb {
+		d.id = smbPrefix + d.id
+		if err := checkSMBMount(d.mount); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -120,6 +127,10 @@ func (d *directory) close()  { d.file.Close() }
 func (d *directory) open(name string, write bool) (*os.File, error) {
 	flags := uint64(unix.O_RDONLY | unix.O_NONBLOCK | unix.O_CLOEXEC | unix.O_NOFOLLOW)
 	var mode uint64
+	if d.smb && !write {
+		// A checksum must come from a new NAS read, not the client's dirty pages.
+		flags |= unix.O_DIRECT
+	}
 	if write {
 		flags = unix.O_WRONLY | unix.O_CREAT | unix.O_EXCL | unix.O_CLOEXEC | unix.O_NOFOLLOW
 		mode = 0600
@@ -184,10 +195,11 @@ func (p Publisher) allocate(ctx context.Context, d *directory, j *Journal) error
 // short reads and concurrent edits, including equal-length replacements.
 // It leaves the file offset unchanged.
 func Digest(ctx context.Context, file *os.File) (string, error) {
-	return copyAndHash(ctx, file, io.Discard)
+	return CopyAndHash(ctx, file, io.Discard)
 }
 
-func copyAndHash(ctx context.Context, file *os.File, out io.Writer) (string, error) {
+// CopyAndHash reads from offset zero without changing the caller's offset.
+func CopyAndHash(ctx context.Context, file *os.File, out io.Writer) (string, error) {
 	if file == nil {
 		return "", ErrInvalid
 	}
@@ -235,6 +247,18 @@ func (o *object) close() {
 	if o != nil && o.file != nil {
 		o.file.Close()
 	}
+}
+
+func (d *directory) lease(file *os.File) error {
+	if d.smb {
+		if err := unix.Flock(int(file.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
+			if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EACCES) {
+				return ErrBusy
+			}
+			return err
+		}
+	}
+	return lease(file)
 }
 
 func lease(file *os.File) error {
@@ -286,7 +310,7 @@ func (d *directory) selectFile(ctx context.Context, name string, want Proof, lea
 	}
 	o := &object{file: f, leased: leased}
 	if leased {
-		if err := lease(f); err != nil {
+		if err := d.lease(f); err != nil {
 			o.close()
 			return nil, err
 		}
@@ -395,6 +419,19 @@ func (d *directory) remove(ctx context.Context, o *object, name string) error {
 	}
 	if err := o.check(d, name, false); err != nil {
 		return err
+	}
+	if d.smb {
+		// Some servers reject deletion of an open file. Release only private
+		// names after a final digest check while holding the directory lock.
+		if !storage.Reserved(name) {
+			return ErrConflict
+		}
+		if err := o.verifyBytes(ctx, d, name); err != nil {
+			return err
+		}
+		if err := d.closeForRemoval(ctx, o, name); err != nil {
+			return err
+		}
 	}
 	if err := unix.Unlinkat(d.fd(), filepath.Base(name), 0); err != nil {
 		return err

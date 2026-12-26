@@ -72,3 +72,18 @@ The harness chooses a random project name and tears down only that project's con
 | Upgrade and restore                    | [Backup tests](../internal/store/backup_test.go) exercise pre-upgrade copies, outstanding WAL, interrupted restore, identity conflicts and schema checks. [Import tests](../internal/store/import_test.go) cover partial, resumed and review-only catalogs.                                                              |
 
 A synthetic outage demonstrates behavior for the injected failure. It cannot identify the historical incident's cause or establish the behavior of an actual SMB client cache, power loss, storage firmware, a GPU driver or a remote host under load. The [parity register](parity.md) lists outstanding checks.
+
+## Optional SMB integration checks
+
+Choose a disposable, empty directory on a Linux SMB 3 mount. Set `SMB_TEST_DIR` to its absolute path. The test process creates and removes only its temporary subdirectories. Run the checks image built above with a private test bind. Do not use a real media or configuration directory.
+
+```sh
+docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+  --mount "type=bind,src=${SMB_TEST_DIR:?select a disposable SMB directory},dst=/share" \
+  -e SQUEEZARR_TEST_SMB_DIR=/share --entrypoint /bin/sh squeezarr-v2:checks -ec '
+    /checks/publication.test -test.v -test.run "^TestSMB"
+    /checks/scheduler.test -test.v -test.run "^TestRealProcessing$|^TestSMB"
+  '
+```
+
+The checks cover actual FFmpeg transfers, corrupted output, changed sources, interrupted uploads, replacement and rollback. The reconnect case hides only the test marker and simulates a failed acknowledgment. It does not disconnect the host or power-cycle a NAS. Rehearse real network failures separately on disposable infrastructure.
