@@ -317,7 +317,7 @@ func scanRow(rows rowScanner, item any, key, id *string) error {
 
 const fileColumns = `f.id,f.root_id,f.path,f.status,f.reason,f.bytes,f.added_at,f.revision,f.codec,f.color,f.width,f.height,f.duration_ms,
  coalesce((SELECT max(p.expires_at) FROM publications p WHERE p.file_id=f.id AND p.expires_at>0),0),
- EXISTS(SELECT 1 FROM roots r WHERE r.id=f.root_id AND ` + readyRoot + `),
+ f.identity!='legacy-unverified:'||f.id AND EXISTS(SELECT 1 FROM roots r WHERE r.id=f.root_id AND ` + readyRoot + `),
  EXISTS(SELECT 1 FROM publications p WHERE p.file_id=f.id AND p.settled_at=0 AND (p.claimed OR f.status!='processing')) OR EXISTS(SELECT 1 FROM removals a WHERE a.file_id=f.id AND a.settled_at=0)`
 const jobColumns = `j.id,j.root_id,j.kind,coalesce(nullif(f.removed_path,''),f.path,''),j.status,j.reason,j.created_at,j.started_at,j.finished_at,j.attempts,j.progress,
     j.worker_id,j.profile_id,j.fps,j.speed,j.eta_seconds,j.profile_name,

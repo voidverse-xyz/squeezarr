@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -32,6 +33,123 @@ func TestAvailableBytes(t *testing.T) {
 				t.Fatalf("available=%d err=%v", got, err)
 			}
 		})
+	}
+}
+
+func enrolledRoot(t *testing.T) (*Root, config.Root) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "library")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker, err := Enroll(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configured := config.Root{Path: dir, Marker: marker}
+	root, err := Open(configured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	return root, configured
+}
+
+func TestScanChecksLiveRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		want   error
+		marker bool
+	}{
+		{"detached", ErrUnenrolled, false},
+		{"replaced with copied marker", ErrRootChanged, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, root := enrolledRoot(t)
+			if err := os.WriteFile(filepath.Join(root.Path, "video.mkv"), []byte("old"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			visits := 0
+			err := r.Walk(t.Context(), []string{"mkv"}, func(Observation) error {
+				visits++
+				if err := os.Rename(root.Path, root.Path+".offline"); err != nil {
+					return err
+				}
+				if err := os.Mkdir(root.Path, 0700); err != nil {
+					return err
+				}
+				if tc.marker {
+					return os.WriteFile(filepath.Join(root.Path, MarkerName), []byte(root.Marker), 0600)
+				}
+				return nil
+			})
+			if visits != 1 || !errors.Is(err, tc.want) {
+				t.Fatalf("visits=%d err=%v", visits, err)
+			}
+			// A second walk using the old descriptor must fail before a visit.
+			err = r.Walk(t.Context(), []string{"mkv"}, func(Observation) error { visits++; return nil })
+			if visits != 1 || !errors.Is(err, tc.want) {
+				t.Fatalf("stale root reused: visits=%d err=%v", visits, err)
+			}
+		})
+	}
+}
+
+func TestReadOnlyScanUsesHeldPathsAndPreservesIdentity(t *testing.T) {
+	r, root := enrolledRoot(t)
+	dir := filepath.Join(root.Path, "show", "season")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, filepath.Join(root.Path, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(filepath.Join(dir, "pipe.mkv"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Cross the directory read batch boundary and check the identity format
+	// against the earlier on-disk representation used by pending jobs.
+	expected := make(map[string]string)
+	for i := range 132 {
+		name := fmt.Sprintf("episode-%d.mkv", i)
+		absolute := filepath.Join(dir, name)
+		if err := os.WriteFile(absolute, []byte("sample"), 0400); err != nil {
+			t.Fatal(err)
+		}
+		var st unix.Stat_t
+		if err := unix.Stat(absolute, &st); err != nil {
+			t.Fatal(err)
+		}
+		expected[filepath.Join("show", "season", name)] = fmt.Sprintf("%d/%d/%d/%d/%d/%d/%d",
+			st.Dev, st.Ino, st.Size, st.Mtim.Sec, st.Mtim.Nsec, st.Ctim.Sec, st.Ctim.Nsec)
+	}
+	if err := r.Walk(t.Context(), []string{"mkv"}, func(o Observation) error {
+		if o.Identity == "" || expected[o.Path] != o.Identity || o.Bytes != 6 {
+			t.Fatalf("unexpected observation: %v", o)
+		}
+		delete(expected, o.Path)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(expected) != 0 {
+		t.Fatalf("missing %d entries", len(expected))
+	}
+}
+
+func TestStorageDiagnostics(t *testing.T) {
+	for err, reason := range map[error]string{
+		ErrRootChanged:           "sentinel_changed",
+		ErrUnenrolled:            "sentinel_missing",
+		unix.ETIMEDOUT:           "storage_timeout",
+		context.DeadlineExceeded: "storage_timeout",
+		unix.ELOOP:               "invalid_media_path",
+		unix.EXDEV:               "invalid_media_path",
+		unix.EROFS:               "read_only_storage",
+	} {
+		if got := Reason(fmt.Errorf("scan: %w", err)); got != reason {
+			t.Errorf("%v: got %q, want %q", err, got, reason)
+		}
 	}
 }
 

@@ -17,11 +17,10 @@ import (
 	"squeezarr/v2/internal/config"
 )
 
-const MarkerName = ".squeezarr-root"
-
 var (
 	ErrUnenrolled  = errors.New("sentinel_missing")
 	ErrWrongMarker = errors.New("sentinel_changed")
+	ErrRootChanged = errors.New("media root changed during scan")
 	ErrChanged     = errors.New("source_changed")
 	ErrInvalid     = errors.New("invalid_media_path")
 )
@@ -32,8 +31,12 @@ func Reason(err error) string {
 		return ""
 	case errors.Is(err, ErrUnenrolled):
 		return "sentinel_missing"
-	case errors.Is(err, ErrWrongMarker):
+	case errors.Is(err, ErrWrongMarker), errors.Is(err, ErrRootChanged):
 		return "sentinel_changed"
+	case errors.Is(err, unix.ETIMEDOUT), errors.Is(err, context.DeadlineExceeded):
+		return "storage_timeout"
+	case errors.Is(err, unix.ELOOP), errors.Is(err, unix.EXDEV):
+		return "invalid_media_path"
 	case errors.Is(err, ErrChanged):
 		return "source_changed"
 	case errors.Is(err, os.ErrNotExist):
@@ -62,14 +65,11 @@ func Open(root config.Root) (*Root, error) {
 	if root.Marker == "" {
 		return nil, ErrUnenrolled
 	}
-	fd, err := unix.Openat2(unix.AT_FDCWD, root.Path, &unix.OpenHow{
-		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC,
-		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS,
-	})
+	dir, err := openRootDirectory(root.Path)
 	if err != nil {
 		return nil, err
 	}
-	r := &Root{dir: os.NewFile(uintptr(fd), root.Path), enrollment: root}
+	r := &Root{dir: dir, enrollment: root}
 	if err = r.checkMarker(); err != nil {
 		r.Close()
 		return nil, err
@@ -80,20 +80,38 @@ func Open(root config.Root) (*Root, error) {
 func (r *Root) Close() error { return r.dir.Close() }
 
 func (r *Root) checkMarker() error {
-	f, err := r.open(MarkerName, false)
+	value, err := readMarker(r.dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return ErrUnenrolled
 	}
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	value, err := io.ReadAll(io.LimitReader(f, 132))
+	if value != r.enrollment.Marker {
+		return ErrWrongMarker
+	}
+	return nil
+}
+
+// A held directory descriptor can outlive an unmount or a renamed share.
+// Validate the live namespace before reporting a complete walk.
+func (r *Root) current() error {
+	now, err := Open(r.enrollment)
 	if err != nil {
 		return err
 	}
-	if len(value) > 130 || strings.TrimSpace(string(value)) != r.enrollment.Marker {
-		return ErrWrongMarker
+	defer now.Close()
+	const fields = unix.STATX_MNT_ID | unix.STATX_INO
+	held, err := refreshStat(r.dir, fields)
+	if err != nil {
+		return err
+	}
+	live, err := refreshStat(now.dir, fields)
+	if err != nil {
+		return err
+	}
+	if held.Mnt_id != live.Mnt_id || held.Ino != live.Ino {
+		return ErrRootChanged
 	}
 	return nil
 }
@@ -157,18 +175,30 @@ type Observation struct {
 	Bytes    int64
 }
 
+// A network client can cache timestamps and sizes. Request fresh attributes
+// on the opened descriptor before using them to reuse probe facts.
+func refreshStat(f *os.File, fields int) (unix.Statx_t, error) {
+	var st unix.Statx_t
+	err := unix.Statx(int(f.Fd()), "", unix.AT_EMPTY_PATH|unix.AT_STATX_FORCE_SYNC, fields, &st)
+	if err == nil && st.Mask&uint32(fields) != uint32(fields) {
+		err = ErrInvalid
+	}
+	return st, err
+}
+
 func Inspect(f *os.File) (Observation, error) {
-	var st unix.Stat_t
-	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+	st, err := refreshStat(f, unix.STATX_TYPE|unix.STATX_INO|unix.STATX_SIZE|unix.STATX_MTIME|unix.STATX_CTIME)
+	if err != nil {
 		return Observation{}, err
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Size > math.MaxInt64 {
 		return Observation{}, ErrInvalid
 	}
 	// Identity is meaningful only on this monitor. A worker on another mount
 	// must compare content instead of reusing these device and inode values.
-	id := fmt.Sprintf("%d/%d/%d/%d/%d/%d/%d", st.Dev, st.Ino, st.Size, st.Mtim.Sec, st.Mtim.Nsec, st.Ctim.Sec, st.Ctim.Nsec)
-	return Observation{Path: f.Name(), Identity: id, Bytes: st.Size}, nil
+	dev := unix.Mkdev(st.Dev_major, st.Dev_minor)
+	id := fmt.Sprintf("%d/%d/%d/%d/%d/%d/%d", dev, st.Ino, st.Size, st.Mtime.Sec, st.Mtime.Nsec, st.Ctime.Sec, st.Ctime.Nsec)
+	return Observation{Path: f.Name(), Identity: id, Bytes: int64(st.Size)}, nil
 }
 
 func (r *Root) Source(path, identity string) (*os.File, error) {
@@ -202,6 +232,12 @@ func Reserved(path string) bool {
 }
 
 func (r *Root) Walk(ctx context.Context, extensions []string, visit func(Observation) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := r.current(); err != nil {
+		return err
+	}
 	allowed := make(map[string]bool, len(extensions))
 	for _, ext := range extensions {
 		allowed[ext] = true
@@ -217,25 +253,32 @@ func (r *Root) Walk(ctx context.Context, extensions []string, visit func(Observa
 		}
 		defer dir.Close()
 		for {
-			entries, readErr := dir.ReadDir(128)
-			for _, entry := range entries {
+			// When a share omits the entry type, ReadDir silently skips
+			// entries lost during its metadata lookup. Surface those errors
+			// instead of reporting a complete scan of a partial directory.
+			names, readErr := dir.Readdirnames(128)
+			for _, name := range names {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				if entry.Type()&os.ModeSymlink != 0 || Reserved(entry.Name()) {
+				if Reserved(name) {
 					continue
 				}
-				child := filepath.Join(path, entry.Name())
-				if entry.IsDir() {
+				var st unix.Stat_t
+				if err := unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW|unix.AT_NO_AUTOMOUNT); err != nil {
+					return err
+				}
+				child := filepath.Join(path, name)
+				if st.Mode&unix.S_IFMT == unix.S_IFDIR {
 					if err := walk(child, depth+1); err != nil {
 						return err
 					}
 					continue
 				}
-				if !entry.Type().IsRegular() || !allowed[strings.TrimPrefix(strings.ToLower(filepath.Ext(child)), ".")] {
+				if st.Mode&unix.S_IFMT != unix.S_IFREG || !allowed[strings.TrimPrefix(strings.ToLower(filepath.Ext(child)), ".")] {
 					continue
 				}
-				f, err := r.Source(child, "")
+				f, err := r.open(child, false)
 				if err != nil {
 					return err
 				}
@@ -259,5 +302,8 @@ func (r *Root) Walk(ctx context.Context, extensions []string, visit func(Observa
 	if err := walk(".", 0); err != nil {
 		return err
 	}
-	return r.checkMarker()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return r.current()
 }

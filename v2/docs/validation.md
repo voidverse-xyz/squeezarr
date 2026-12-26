@@ -1,8 +1,18 @@
 # Synthetic verification record
 
-This record covers the isolated v2 development tree. The final local monitor package was built with version `v2-dev` and tested as an unprivileged container. No live catalog, worker, media path or credential was used as a fixture. Follow the [test guide](testing.md) to repeat the checks.
+Follow the [test guide](testing.md) to repeat the checks. All encoding, replacement, rollback and migration exercises used generated data.
 
-## Automated checks
+## Home LAN candidate
+
+- All 13 Go test packages passed with the race detector, media fixtures and large import enabled. There were 591 passing tests and subtests with zero skips. Formatting, vet, TypeScript, production web build and 51 web tests passed.
+- The [remote lab](../tests/remote/README.md) passed in shared-spool mode and in home mode with independent copies of each input. Home mode rejected an invalid token, recovered after a worker was killed and verified 480 frames of 10-bit HEVC on retry. The original bytes and unrelated scratch entry survived. The monitor and workers had no shared output mount.
+- A separate Compose trial used two enrolled folders, private scratch, an internal network and zero local encode slots. Two scans, two probes and both remote encodes succeeded. The monitor verified adjacent HEVC results of 240 and 120 frames with unchanged original bytes.
+- The [migration lab](../tests/migration/run.py) exported a stopped synthetic MongoDB snapshot, matched the reviewed digest, rejected wrong and repeated activation, and preserved a paused catalog, settings and history through restart.
+- Chromium passed both authentication modes and the synthetic replacement, rollback and deletion flows. These runs used a single Linux Docker host. They do not validate a second physical host, a live legacy catalog or writes on network shares.
+
+## Earlier development baseline
+
+The following results describe the preceding `v2-dev` package, including the longer scale and soak exercises.
 
 | Check             | Observed result                                                                                                                                                                                               |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

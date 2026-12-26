@@ -114,6 +114,11 @@ func (s *scratch) remove() error {
 	if s.writer != nil {
 		s.writer.Close()
 	}
+	return s.unlink()
+}
+
+// A relay receiver drops the name immediately and keeps both descriptors.
+func (s *scratch) unlink() error {
 	fd := int(s.dir.Fd())
 	var original, current unix.Stat_t
 	name := s.reader.Name()

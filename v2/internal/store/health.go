@@ -13,7 +13,7 @@ import (
 // Each startup invalidates preflight evidence and outstanding assignments.
 // A persistent hold survives restart and always needs new evidence.
 func (s *Store) Start(ctx context.Context, roots []config.Root, defaults []byte) error {
-	if err := s.checkImport(ctx); err != nil {
+	if err := s.checkImport(ctx, roots); err != nil {
 		return err
 	}
 	return s.write(ctx, func(tx *sql.Tx) error {
@@ -270,7 +270,7 @@ func (s *Store) SetPaused(ctx context.Context, paused bool) error {
 		if !paused {
 			var unsettled, legacy bool
 			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM removals WHERE settled_at=0) OR
-      EXISTS(SELECT 1 FROM jobs WHERE manual_result!='' AND status='running'),EXISTS(SELECT 1 FROM legacy_import)`).Scan(&unsettled, &legacy); err != nil {
+      EXISTS(SELECT 1 FROM jobs WHERE manual_result!='' AND status='running'),EXISTS(SELECT 1 FROM legacy_review)`).Scan(&unsettled, &legacy); err != nil {
 				return err
 			}
 			if unsettled {

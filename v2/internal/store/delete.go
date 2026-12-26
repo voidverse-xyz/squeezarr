@@ -110,7 +110,7 @@ func selectRemoval(ctx context.Context, tx *sql.Tx, fileID, resultID string, rev
   EXISTS(SELECT 1 FROM jobs WHERE finished_at=0 AND (file_id=f.id OR (root_id=f.root_id AND status='running')))
   OR EXISTS(SELECT 1 FROM publications WHERE file_id=f.id AND (settled_at=0 OR needs_review))
   OR EXISTS(SELECT 1 FROM removals WHERE file_id=f.id AND settled_at=0),
-  EXISTS(SELECT 1 FROM legacy_import)
+  `+legacyProtected+`
   FROM files f JOIN roots r ON r.id=f.root_id CROSS JOIN settings s
   WHERE f.id=? AND f.removed_at=0`, fileID).Scan(&current, &selection.generation, &plan.RootID,
 		&plan.Source, &plan.Original.Identity, &plan.Original.Bytes, &plan.Original.Digest,

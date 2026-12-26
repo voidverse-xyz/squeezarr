@@ -2,7 +2,7 @@
 
 A self-hosted media catalog and transcoding queue. One monitor serves the dashboard, schedules work, verifies every candidate and owns all changes to media. Local slots and separately deployed workers can encode in parallel.
 
-**Development build for isolated testing.** The original application at the repository root remains runnable. Keep v2 state, media, ports, images, tokens and workers separate. Do not use it on a live library. See the [parity register](docs/parity.md) for release blockers.
+**Development build for isolated testing.** The original application at the repository root remains runnable. Use a separate catalog and synthetic media. Follow the [home LAN guide](docs/home-lan.md) for the existing address, worker settings and split movie/TV mounts. Keep v1 stopped when reusing its port. Do not use this build on a live library. See the [parity register](docs/parity.md) for release blockers.
 
 ## Try a disposable encode
 
@@ -40,7 +40,7 @@ For dashboard testing, the [browser suite](tests/browser/README.md) creates a te
 | [internal/publication](internal/publication)                                                  | Staging, exclusive moves, recovery, retention, rollback and removal                                      |
 | [internal/httpapi](internal/httpapi) and [api/openapi.yaml](api/openapi.yaml)                 | Session handling, versioned REST contract and change notifications                                       |
 | [web/src](web/src)                                                                            | React and TypeScript client, schemas, reusable components and English and Spanish text                   |
-| [cmd/squeezarr-import](cmd/squeezarr-import/README.md) and [internal/legacy](internal/legacy) | Offline v1 export rehearsal and review-only conversion                                                   |
+| [cmd/squeezarr-import](cmd/squeezarr-import/README.md) and [internal/legacy](internal/legacy) | Offline v1 export rehearsal, review and activation                                                       |
 
 The Go process keeps coordination local and uses typed interfaces at executor and transport boundaries. SQLite fits the single-monitor ownership model and keeps queue and journal changes in one transaction. Static web assets ship in the same image. No external broker or database server is required.
 
@@ -49,4 +49,4 @@ The Go process keeps coordination local and uses typed interfaces at executor an
 - Use the [v2 contract](api/openapi.yaml) for new clients. The [v1 compatibility guide](docs/compatibility.md) lists supported calls, response limits and commands requiring an upgrade.
 - A fresh install preserves three built-in profiles. The enabled H.265 + AAC default writes adjacent outputs when publication is allowed. The strict Movies and TV templates are separately selected overwrite policies. Review every enabled rule before processing.
 - This build permits controlled writes only on supported local Linux filesystems. SMB write safety and GPU execution remain open. A successful lab run does not authorize a production migration or media change.
-- Migration and restore targets open for review with processing disabled. The [import guide](cmd/squeezarr-import/README.md) explains the exact input format and digest-bound apply step. There is no production activation command.
+- Imported and restored catalogs open for review with processing disabled. The [import guide](cmd/squeezarr-import/README.md) covers separate offline activation of an independently verified v1 import. Activation preserves a pause and retires pending legacy work. Restored backups stay in review mode.

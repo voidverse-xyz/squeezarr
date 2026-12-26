@@ -33,6 +33,7 @@ type attempt struct {
 	cancel   context.CancelFunc
 	ending   bool
 	done     *completion
+	sent     int64
 }
 
 type completion struct {
@@ -172,6 +173,8 @@ func (w *workLoop) handle(msg frame) error {
 			return err
 		}
 		return w.start(o)
+	case "fetch":
+		return w.fetch(msg)
 	case "renew":
 		r, err := decode[renewal](msg.Body)
 		if err != nil || r.Sequence != w.renewed+1 || r.Sequence > w.sent || len(r.Leases) > w.hello.Slots {
@@ -201,6 +204,9 @@ func (w *workLoop) handle(msg frame) error {
 		o, err := decode[owner](msg.Body)
 		j := w.jobs[o.Lease]
 		if err != nil || j == nil || o != j.offer.Owner || j.ending || (msg.Type == "receipt" && j.done == nil) {
+			return ErrProtocol
+		}
+		if msg.Type == "receipt" && w.cfg.Relay && j.sent != j.done.result.Bytes {
 			return ErrProtocol
 		}
 		j.ending = true

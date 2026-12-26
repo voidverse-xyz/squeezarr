@@ -23,6 +23,7 @@ type Root struct {
 }
 
 type Config struct {
+	HomeLAN       bool
 	Address       string
 	Directory     string
 	Frontend      string
@@ -90,8 +91,8 @@ func read(get func(string) string) (Config, error) {
 	if c.TLSKey != "" && (!filepath.IsAbs(c.TLSKey) || !filepath.IsAbs(c.TLSCert)) {
 		return Config{}, errors.New("absolute TLS paths required")
 	}
-	if c.RunnerURL == "" && env("HOST_IP", "") != "" {
-		return Config{}, errors.New("set SQUEEZARR_RUNNER_URL for worker mode")
+	if err := c.configureLAN(env); err != nil {
+		return Config{}, err
 	}
 	c.SpoolDir = env("SQUEEZARR_SPOOL_DIR", "/spools")
 	if c.RunnerURL != "" {

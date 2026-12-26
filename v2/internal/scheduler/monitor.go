@@ -47,6 +47,7 @@ type Monitor struct {
 	mode          string
 	retentionDays int
 	scratch       string
+	relay         bool
 	backoff       map[string]time.Time
 	checks        map[string]bool
 	workerControl sync.Mutex

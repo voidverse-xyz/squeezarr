@@ -50,6 +50,9 @@ func main() {
 }
 
 func maintenance(ctx context.Context, args []string) error {
+	if len(args) > 0 && (args[0] == "enroll" || args[0] == "mappings") {
+		return enrollment(args)
+	}
 	if len(args) != 3 {
 		return errors.New("usage: squeezarr backup|restore SOURCE NEW_DIRECTORY")
 	}
@@ -76,7 +79,7 @@ func healthy() bool {
 	}
 	client := http.Client{Timeout: 3 * time.Second}
 	scheme := "http"
-	if os.Getenv("SQUEEZARR_TLS_CERT") != "" && os.Getenv("SQUEEZARR_RUNNER_URL") == "" {
+	if os.Getenv("SQUEEZARR_TLS_CERT") != "" && os.Getenv("SQUEEZARR_RUNNER_URL") == "" && os.Getenv("HOST_IP") == "" {
 		// Loopback liveness only. Never use this transport with a credential.
 		scheme = "https"
 		client.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
@@ -94,6 +97,12 @@ func run(ctx context.Context) error {
 	c, err := config.Load()
 	if err != nil {
 		return err
+	}
+	if err := configureRoots(&c); err != nil {
+		return err
+	}
+	if c.HomeLAN && c.AllowInsecure {
+		slog.Warn("home LAN worker connections are unencrypted, use a trusted private network")
 	}
 	tools := engine.Engine{FFmpeg: c.FFmpeg, FFprobe: c.FFprobe}
 	if c.RunnerURL != "" {
@@ -115,10 +124,14 @@ func run(ctx context.Context) error {
 		})}
 		go health.Serve(listener)
 		defer health.Close()
-		err = remote.Run(ctx, remote.RunnerConfig{
+		runner := remote.RunnerConfig{
 			URL: c.RunnerURL, ID: c.WorkerID, Name: c.NodeName, Version: version, Token: c.RunnerToken, SpoolDir: c.SpoolDir,
-			Roots: c.Roots, Slots: c.RemoteSlots, AllowInsecure: c.AllowInsecure, Engine: tools, OnReady: ready.Store,
-		})
+			Roots: c.Roots, Slots: c.RemoteSlots, AllowInsecure: c.AllowInsecure, Engine: tools, OnReady: ready.Store, Relay: c.HomeLAN,
+		}
+		if c.HomeLAN && c.AllowInsecure {
+			runner.Transport = lanTransport()
+		}
+		err = remote.Run(ctx, runner)
 		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 			return nil
 		}
@@ -147,8 +160,12 @@ func run(ctx context.Context) error {
 		return err
 	}
 	monitor := scheduler.New(db, c.Roots, tools, c.NodeName, version)
+	spool := c.SpoolDir
+	if c.HomeLAN {
+		spool = c.ScratchDir
+	}
 	pool, err := remote.NewPool(remote.PoolConfig{
-		Token: c.RunnerToken, Version: version, SpoolDir: c.SpoolDir, Roots: c.Roots, AllowInsecure: c.AllowInsecure,
+		Token: c.RunnerToken, Version: version, SpoolDir: spool, Roots: c.Roots, AllowInsecure: c.AllowInsecure, Relay: c.HomeLAN,
 		OnRegister: func(w remote.Worker) (bool, error) { return db.RegisterWorker(ctx, w.ID, w.Name, w.Version) },
 	})
 	if err != nil {
@@ -160,7 +177,11 @@ func run(ctx context.Context) error {
 	defer stop()
 	handlers := http.NewServeMux()
 	if !db.ReviewOnly() {
-		handlers.Handle(remote.Path, pool)
+		var workerHandler http.Handler = pool
+		if c.HomeLAN {
+			workerHandler = privatePeer(pool)
+		}
+		handlers.Handle(remote.Path, workerHandler)
 	}
 	handlers.Handle("/", httpapi.New(serviceCtx, c, monitor, version))
 	server := &http.Server{

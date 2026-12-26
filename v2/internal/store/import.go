@@ -123,12 +123,7 @@ func prepareImportDirectory(dir string, manifest []byte) error {
 }
 
 func (s *Store) importLegacy(ctx context.Context, snapshot *legacy.Snapshot, expected, manifest string) error {
-	settings := Settings{Revision: 1, Extensions: snapshot.Settings.Extensions,
-		Interval: snapshot.Settings.Interval, Profiles: snapshot.Settings.Profiles}
-	if err := settings.Validate(); err != nil {
-		return err
-	}
-	encoded, err := json.Marshal(settings)
+	encoded, err := importSettings(snapshot)
 	if err != nil {
 		return err
 	}
@@ -161,17 +156,7 @@ func (s *Store) importLegacy(ctx context.Context, snapshot *legacy.Snapshot, exp
 			return ErrReconciliation
 		}
 		if phase == "complete" {
-			var config string
-			if err := tx.QueryRow("SELECT config FROM settings WHERE singleton=1 AND paused=1 AND revision=1").Scan(&config); err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
-					return ErrReconciliation
-				}
-				return err
-			}
-			if config != string(encoded) {
-				return ErrReconciliation
-			}
-			return nil
+			return verifyImportSettings(tx, encoded)
 		}
 		if err := changed(tx.Exec("UPDATE legacy_import SET phase='complete',checkpoint='',completed_at=? WHERE phase='archive'", s.now())); err != nil {
 			return err
@@ -183,12 +168,37 @@ func (s *Store) importLegacy(ctx context.Context, snapshot *legacy.Snapshot, exp
 	})
 }
 
+func importSettings(snapshot *legacy.Snapshot) ([]byte, error) {
+	settings := Settings{Revision: 1, Extensions: snapshot.Settings.Extensions,
+		Interval: snapshot.Settings.Interval, Profiles: snapshot.Settings.Profiles}
+	if err := settings.Validate(); err != nil {
+		return nil, err
+	}
+	return json.Marshal(settings)
+}
+
+func verifyImportSettings(tx *sql.Tx, encoded []byte) error {
+	var valid bool
+	err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM settings WHERE singleton=1 AND paused=1 AND revision=1 AND config=?)", string(encoded)).Scan(&valid)
+	if err != nil {
+		return err
+	}
+	if !valid {
+		return ErrReconciliation
+	}
+	return nil
+}
+
 func (s *Store) beginImport(ctx context.Context, snapshot *legacy.Snapshot, expected, manifest string) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		var previous, stored string
-		var paused bool
-		err := tx.QueryRow("SELECT digest,manifest,original_pause FROM legacy_import WHERE singleton=1").Scan(&previous, &stored, &paused)
+		var paused, activated bool
+		err := tx.QueryRow("SELECT digest,manifest,original_pause,activated_at!=0 FROM legacy_import WHERE singleton=1").
+			Scan(&previous, &stored, &paused, &activated)
 		if err == nil {
+			if activated {
+				return ErrActivated
+			}
 			if stored != manifest || previous != expected || paused != snapshot.Report.OriginalPause {
 				return legacy.ErrChanged
 			}
@@ -367,12 +377,14 @@ func verifyImport(ctx context.Context, tx *sql.Tx, s *legacy.Snapshot) error {
 		query string
 		want  int64
 	}{
-		{"count(*) FROM roots", int64(len(s.Roots))},
 		{"count(*) FROM files", int64(len(s.Files))},
 		{"coalesce(sum(bytes),0) FROM files", totals.Bytes},
 		{"count(*) FROM jobs", int64(len(s.Jobs))},
 		{"count(*) FROM jobs WHERE status='held'", totals.HeldJobs},
 		{"count(*) FROM attempts", 0},
+		{"count(*) FROM scan_changes", 0},
+		{"count(*) FROM commands", 0},
+		{"count(*) FROM workers", 0},
 		{"count(*) FROM publications", 0},
 		{"count(*) FROM removals", 0},
 		{"count(*) FROM removal_previews", 0},
@@ -417,16 +429,8 @@ func verifyImport(ctx context.Context, tx *sql.Tx, s *legacy.Snapshot) error {
 // Compare every catalog identity and every job, including inactive history.
 // The original, untrusted JSON is reconciled independently above.
 func verifyProjection(ctx context.Context, tx *sql.Tx, s *legacy.Snapshot) error {
-	for _, root := range s.Roots {
-		var matches bool
-		err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM roots WHERE id=? AND storage_group=? AND binding=?)",
-			root.ID, root.Group, fingerprint(root.VirtualPath+"\x00"+root.Marker)).Scan(&matches)
-		if err != nil {
-			return err
-		}
-		if !matches {
-			return ErrReconciliation
-		}
+	if err := verifyRootBindings(ctx, tx, s.Roots); err != nil {
+		return err
 	}
 	files, err := tx.QueryContext(ctx, `SELECT id,root_id,path,bytes,status,added_at FROM files
   WHERE facts IS NULL AND identity='legacy-unverified:'||id AND reason='legacy_unverified'
@@ -453,7 +457,7 @@ func verifyProjection(ctx context.Context, tx *sql.Tx, s *legacy.Snapshot) error
 		return ErrReconciliation
 	}
 	jobs, err := tx.QueryContext(ctx, `SELECT id,kind,root_id,coalesce(file_id,''),profile_id,status,created_at,started_at,finished_at
-  FROM jobs WHERE lease IS NULL AND plan IS NULL AND fallback IS NULL AND manual_result=''
+  FROM jobs WHERE lease IS NULL AND plan IS NULL AND fallback IS NULL AND manual_result='' AND revision=1 AND stage=''
   AND generation=1 AND attempts=0 AND reason='legacy_review' AND worker_id='' AND progress IS NULL
   AND priority=10 AND due_at=0 AND fps=0 AND speed=0 AND eta_seconds=0 AND profile_name=''
   AND input_codec='' AND input_width=0 AND input_height=0 AND input_duration_ms=0 AND input_bytes=0

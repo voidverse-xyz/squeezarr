@@ -2,6 +2,8 @@
 
 Use only a disposable library and a separate local catalog. Test the exact filesystem and runtime before allowing writes. Keep other writers out of the library. The monitor cannot coordinate arbitrary external applications that ignore its locks.
 
+For existing render node settings and automatic output transfer, see the [home LAN guide](home-lan.md). The following configuration describes the separate shared-spool deployment.
+
 ## A read-only dashboard
 
 Run from the v2 directory. Supply configuration through a private environment or a protected Compose environment file outside the checkout. Do not put credentials in shell arguments, source, screenshots or logs.
@@ -65,7 +67,7 @@ Use the same logical ID, virtual prefix and marker on every participant. Host an
 
 A group represents a common storage failure domain. Give all roots on one dependent share the same group. Keep independent devices in different groups. Root IDs are bound to their virtual prefixes and markers. Changing the physical path still requires proof of enrollment. Do not reuse an ID for a different library.
 
-For a worker, use [compose.worker.yaml](../compose.worker.yaml). Set its URL to `wss://monitor.example/ws/runner/v2`, replace the hostname with the isolated TLS endpoint, and provide a stable worker ID and the monitor's runner token. Both peers must support the same protocol and version. The monitor requires TLS on the incoming WebSocket, including the last hop behind a proxy. Plain worker WebSockets require `SQUEEZARR_INSECURE_WORKERS=true` and are reserved for isolated tests. The legacy `HOST_IP` variable does not select worker mode.
+For a shared-spool worker, use [compose.worker.yaml](../compose.worker.yaml). Set its URL to `wss://monitor.example/ws/runner/v2`, replace the hostname with the isolated TLS endpoint, and provide a stable worker ID and the monitor's runner token. Both peers must support the same protocol and version. The monitor requires TLS on the incoming WebSocket, including the last hop behind a proxy. Plain worker WebSockets require `SQUEEZARR_INSECURE_WORKERS=true` and are reserved for isolated tests. Setting `HOST_IP` selects the home LAN worker with private output transfer. Omit it for shared spools.
 
 - Mount the same enrolled media read-only on the worker. Its default physical path is `/input`. It gets no catalog, admin password or write access to originals.
 - Set `SQUEEZARR_WORKER_SPOOL` to a private directory visible read-write to one worker. Give the monitor a read-only bind of that directory at `/spools/<worker-id>`. The standalone monitor file needs this extra mount and a reachable TLS listener for remote operation.

@@ -108,6 +108,29 @@ func TestRefusesBadOptionsAndBlockedExports(t *testing.T) {
 	}
 }
 
+func TestOfflineActivationRequiresExplicitVerifiedReview(t *testing.T) {
+	args := exportArgs(t)
+	t.Setenv("TMPDIR", t.TempDir())
+	dry := execute(t, args, 0)
+	target := filepath.Join(t.TempDir(), "review")
+	write := append(slices.Clone(args), "-target", target, "-manifest", dry.Digest)
+	act := append(slices.Clone(write), "-activate")
+	execute(t, append(slices.Clone(args), "-activate"), 2)
+	execute(t, append(slices.Clone(act), "-apply"), 2)
+	before := execute(t, act, 1)
+	if before.Verified || before.Error != "unsafe_import_target" {
+		t.Fatal("activation must require a completed import")
+	}
+	execute(t, append(slices.Clone(write), "-apply"), 0)
+	receipt := execute(t, act, 0)
+	if !receipt.Verified || receipt.Mode != "activate" || !receipt.ForcedPause || receipt.Digest != dry.Digest {
+		t.Fatal("bad activation receipt")
+	}
+	if again := execute(t, act, 1); again.Error != "already_activated" {
+		t.Fatal("duplicate activation accepted", again.Error)
+	}
+}
+
 // Run separately in the bounded offline lab to keep ordinary unit tests fast.
 func TestLargeOfflineRehearsal(t *testing.T) {
 	if os.Getenv("SQUEEZARR_TEST_IMPORT_VOLUME") != "1" {

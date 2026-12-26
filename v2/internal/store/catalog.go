@@ -33,7 +33,7 @@ func (s *Store) Observe(ctx context.Context, scan Task, batch []storage.Observat
 }
 
 func (s *Store) observe(tx *sql.Tx, scan Task, item storage.Observation) error {
-	var id, prior, status string
+	var id, prior, status, reason string
 	var generation int64
 	var reserved bool
 	var changedDuringScan bool
@@ -59,7 +59,7 @@ func (s *Store) observe(tx *sql.Tx, scan Task, item storage.Observation) error {
 	if reserved {
 		return nil
 	}
-	err := tx.QueryRow("SELECT id,identity,status,generation FROM files WHERE root_id=? AND path=?", scan.RootID, item.Path).Scan(&id, &prior, &status, &generation)
+	err := tx.QueryRow("SELECT id,identity,status,generation,reason FROM files WHERE root_id=? AND path=?", scan.RootID, item.Path).Scan(&id, &prior, &status, &generation, &reason)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		id, generation = ID(), 1
@@ -70,9 +70,9 @@ func (s *Store) observe(tx *sql.Tx, scan Task, item storage.Observation) error {
 	case prior == item.Identity || status == "processing":
 		_, err = tx.Exec("UPDATE files SET last_scan=? WHERE id=?", scan.ID, id)
 		return err
-	case status == "stopped" || status == "failed":
-		// Refresh the version for a later explicit requeue. Discovery never
-		// silently reactivates a stopped or previously failed file.
+	case status == "stopped" || status == "failed" || reason == "legacy_unverified":
+		// Refresh the version for a later explicit requeue. An imported
+		// placeholder identity is not evidence of a new source.
 		_, err = tx.Exec(`UPDATE files SET last_scan=?,identity=?,bytes=?,generation=generation+1,revision=revision+1,
    facts=NULL,codec='',width=0,height=0,duration_ms=0,color='' WHERE id=?`, scan.ID, item.Identity, item.Bytes, id)
 		return err
@@ -237,6 +237,7 @@ func (s *Store) RequeueSources(ctx context.Context, items []Selection) (map[stri
   FROM json_each(?) selection JOIN files f ON f.id=json_extract(selection.value,'$.id')
   JOIN roots r ON r.id=f.root_id WHERE f.revision=json_extract(selection.value,'$.revision')
   AND f.removed_at=0 AND f.status IN ('failed','transcoded','replaced','rejected','stopped','ignored')
+  AND f.identity!='legacy-unverified:'||f.id
   AND NOT EXISTS(SELECT 1 FROM publications p WHERE p.file_id=f.id AND p.expires_at>0)
   AND `+readyRoot, string(raw))
 	if err != nil {
@@ -325,7 +326,9 @@ func (s *Store) fileAction(tx *sql.Tx, id string, revision int64, action string,
 	}
 	if action == "requeue" {
 		var ready bool
-		if err = tx.QueryRow("SELECT r.epoch=? AND "+readyRoot+" FROM roots r WHERE id=?", epoch, root).Scan(&ready); err != nil {
+		if err = tx.QueryRow("SELECT r.epoch=? AND "+readyRoot+` AND EXISTS(
+  SELECT 1 FROM files f WHERE f.id=? AND f.identity!='legacy-unverified:'||f.id)
+  FROM roots r WHERE id=?`, epoch, id, root).Scan(&ready); err != nil {
 			return err
 		}
 		if !ready {

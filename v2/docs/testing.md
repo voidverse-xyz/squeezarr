@@ -10,7 +10,7 @@ docker build -f Containerfile --target checks -t squeezarr-v2:checks .
 docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges squeezarr-v2:checks
 ```
 
-The optional target checks Go formatting, runs vet, compiles the Go test packages with the race detector and checks TypeScript, Prettier, web tests and the production web build. The final command executes the compiled Go tests, including opt-in FFmpeg and sandbox tests, under the runtime UID. Check all 12 package results. A separate large offline rehearsal is opt-in because of its disk and memory cost.
+The optional target checks Go formatting, runs vet, compiles the Go test packages with the race detector and checks TypeScript, Prettier, web tests and the production web build. The final command executes the compiled Go tests, including opt-in FFmpeg and sandbox tests, under the runtime UID. Check all 13 package results. A separate large offline rehearsal is opt-in because of its disk and memory cost.
 
 ```sh
 docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
@@ -34,6 +34,8 @@ python3 tests/soak/run.py --recovery
 python3 tests/soak/burst.py
 python3 tests/remote/run.py
 python3 tests/remote/run.py --fallback --crash
+python3 tests/remote/run.py --home --fallback --crash
+python3 tests/migration/run.py --v1 "$V1_IMAGE" --v2 squeezarr-v2:lab
 ```
 
 The monitor lab verifies the resolved configuration and volume identities before issuing commands. The recovery variant recreates only the monitor over the same disposable volumes. It requires the original SHA-256 after rollback, the restored file stopped and the displaced encode counted as retained.
@@ -41,6 +43,8 @@ The monitor lab verifies the resolved configuration and volume identities before
 The [backlog exercise](../tests/soak/burst.py) queues 130 generated H.264 MKVs with an undersized scratch mount. It restores scratch while keeping the library read-only. Only the first encode may take an attempt. The test observes two automatic health checks, restores the writable bind to that same disposable volume and waits for the queue to drain. It checks every original digest and verifies the final scan and result counts.
 
 The [two-worker lab](../tests/remote/README.md) checks wrong-token rejection, independent read-only media mounts, a private spool per worker, assignment interruption and retry. Its internal Docker network has no published port. The crash variant also checks that a stale partial with valid ownership is retired and an unrelated object survives. A fallback must be configured explicitly.
+
+The home variant exercises legacy connection variables, authenticated transfer, a writable and a read-only worker mount and separate scratch directories. The [migration lab](../tests/migration/run.py) needs a local matching V1 image. It seeds a disposable MongoDB, exports a frozen copy, compares the rehearsal and review copy, tests rejection of a wrong digest and repeated activation, then checks a paused restart with history preserved.
 
 ## 3. Test the UI and large catalogs
 

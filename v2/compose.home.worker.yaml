@@ -1,0 +1,38 @@
+# One render node. The image must match the monitor. No shared output mount.
+name: squeezarr-home-worker
+services:
+    worker:
+        image: ${SQUEEZARR_IMAGE:?select the same tested local image as the monitor}
+        pull_policy: never
+        user: "1000:1000"
+        read_only: true
+        cap_drop: [ALL]
+        security_opt: [no-new-privileges:true]
+        restart: unless-stopped
+        stop_grace_period: 45s
+        pids_limit: 512
+        tmpfs:
+            - /tmp:rw,nosuid,nodev,size=64m,mode=1777
+        environment:
+            HOST_IP: ${HOST_IP:?set the private monitor IP or LAN hostname}
+            MONITOR_PORT: ${MONITOR_PORT:-3002}
+            NODE_NAME: ${NODE_NAME:?give the worker a unique stable name}
+            SQUEEZARR_RUNNER_TOKEN: ${SQUEEZARR_RUNNER_TOKEN:?use the monitor worker token}
+            SQUEEZARR_WORKER_SLOTS: ${SQUEEZARR_WORKER_SLOTS:-1}
+        volumes:
+            - spool:/spool
+            - type: bind
+              source: ${SQUEEZARR_MOVIES_DIR:?select the enrolled movies directory}
+              target: /data/movies
+              read_only: true
+              bind:
+                  create_host_path: false
+            - type: bind
+              source: ${SQUEEZARR_TV_DIR:?select the enrolled TV directory}
+              target: /data/tv
+              read_only: true
+              bind:
+                  create_host_path: false
+
+volumes:
+    spool: {}

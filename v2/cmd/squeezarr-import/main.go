@@ -44,7 +44,8 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 	version := options.String("source-version", legacy.SourceVersion, "legacy settings schema version")
 	review := options.Bool("private-review", false, "include local-only profile text and discrepancy examples")
 	apply := options.Bool("apply", false, "write a separate paused review database")
-	target := options.String("target", "", "new private directory or matching partial import")
+	activate := options.Bool("activate", false, "verify and activate a stopped review database, leaving processing paused")
+	target := options.String("target", "", "private import directory, existing and complete for activation")
 	expected := options.String("manifest", "", "exact manifestSha256 from a clean dry run")
 	if err := options.Parse(args); errors.Is(err, flag.ErrHelp) {
 		options.SetOutput(diagnostics)
@@ -52,7 +53,8 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 		options.PrintDefaults()
 		return 0
 	} else if err != nil || options.NArg() != 0 || *source == "" || *roots == "" || *version != legacy.SourceVersion ||
-		(*apply && (*target == "" || *expected == "")) || (!*apply && (*target != "" || *expected != "")) {
+		(*apply && *activate) || ((*apply || *activate) && (*target == "" || *expected == "")) ||
+		(!*apply && !*activate && (*target != "" || *expected != "")) {
 		fmt.Fprintln(diagnostics, "invalid_options (see -help)")
 		return 2
 	}
@@ -71,10 +73,14 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) int {
 		result.Settings = &snapshot.Settings
 		result.Examples = snapshot.Examples
 	}
-	if *apply {
+	switch {
+	case *activate:
+		result.Mode = "activate"
+		err = store.ActivateLegacy(ctx, *target, snapshot, *expected)
+	case *apply:
 		result.Mode = "apply"
 		err = store.ImportLegacy(ctx, *target, snapshot, *expected)
-	} else {
+	default:
 		err = rehearse(ctx, snapshot)
 	}
 	if err != nil {
@@ -120,6 +126,10 @@ func reason(err error) string {
 		return "manifest_changed"
 	case errors.Is(err, store.ErrImportTarget):
 		return "unsafe_import_target"
+	case errors.Is(err, store.ErrActivated):
+		return "already_activated"
+	case errors.Is(err, store.ErrUnsafeHistory):
+		return "unresolved_media_ownership"
 	case errors.Is(err, store.ErrBusy):
 		return "installation_locked"
 	case errors.Is(err, store.ErrReconciliation):

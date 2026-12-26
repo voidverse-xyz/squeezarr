@@ -38,7 +38,7 @@ func (s *Store) Replacement(ctx context.Context, id, fileID string, revision int
     AND a.lease=? AND a.outcome='succeeded'
     AND output.released_at=0 AND output.role='adjacent' AND output.path=? AND output.identity=?
     AND `+readyRoot+`
-    AND NOT EXISTS(SELECT 1 FROM legacy_import)
+    AND NOT `+legacyProtected+`
     AND NOT EXISTS(SELECT 1 FROM workers WHERE id='local' AND paused)
     AND NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.file_id=f.id AND busy.finished_at=0)
     AND NOT EXISTS(SELECT 1 FROM removals d WHERE d.file_id=f.id AND d.settled_at=0)

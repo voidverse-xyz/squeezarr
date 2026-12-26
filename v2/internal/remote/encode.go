@@ -6,6 +6,8 @@ import (
 	"os"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"squeezarr/v2/internal/engine"
 	"squeezarr/v2/internal/media"
 	"squeezarr/v2/internal/storage"
@@ -61,7 +63,8 @@ func (w *workLoop) execute(ctx context.Context, o offer, done *completion) error
 		return ErrStorage
 	}
 	defer source.Close()
-	if !w.isReadOnly(source) {
+	flags, err := unix.FcntlInt(source.Fd(), unix.F_GETFL, 0)
+	if err != nil || flags&unix.O_ACCMODE != unix.O_RDONLY || (!w.cfg.Relay && !w.isReadOnly(source)) {
 		return ErrStorage
 	}
 	before, err := storage.Inspect(source)
@@ -73,6 +76,12 @@ func (w *workLoop) execute(ctx context.Context, o offer, done *completion) error
 		return err
 	}
 	if digest != o.ExpectedSHA256 {
+		return ErrSource
+	}
+	// Recheck the descriptor immediately before launching the sandbox. An
+	// externally edited file must not pass a digest for an earlier version.
+	currentSource, err := storage.Inspect(source)
+	if err != nil || currentSource.Identity != before.Identity {
 		return ErrSource
 	}
 	if err := ctx.Err(); err != nil {

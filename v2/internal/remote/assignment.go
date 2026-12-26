@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"os"
 	"slices"
 	"sync"
 	"time"
@@ -27,9 +28,14 @@ type assignment struct {
 	acknowledged chan struct{}
 	result       chan result
 	cleaned      chan bool
+	pull         *pull
 }
 
 func (p *Pool) reserve(ctx context.Context, workerID string, j Job, o offer) (*peer, *assignment, error) {
+	var free int64
+	if p.cfg.Relay {
+		free = p.relayCapacity()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -53,6 +59,9 @@ func (p *Pool) reserve(ctx context.Context, workerID string, j Job, o offer) (*p
 		remaining -= a.limit
 	}
 	if remaining < j.MaxBytes {
+		return nil, nil, ErrCapacity
+	}
+	if p.cfg.Relay && !p.canReceive(free, j.MaxBytes) {
 		return nil, nil, ErrCapacity
 	}
 	a := &assignment{owner: o.Owner, limit: j.MaxBytes, deadline: time.Now().Add(ackTimeout),
@@ -99,7 +108,15 @@ func (p *Pool) Encode(ctx context.Context, workerID string, j Job, notify func(e
 		return Output{}, errors.Join(err, releaseErr)
 	}
 
-	f, err := p.openOutput(workerID, a.owner.Scratch, r.Bytes)
+	var f *os.File
+	if p.cfg.Relay {
+		f, err = p.receiveOutput(ctx, s, a, r)
+		if err != nil {
+			return Output{}, errors.Join(err, p.release(s, a, true))
+		}
+	} else {
+		f, err = p.openOutput(workerID, a.owner.Scratch, r.Bytes)
+	}
 	if err != nil {
 		releaseErr := p.release(s, a, false)
 		s.cancel()

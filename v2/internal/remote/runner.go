@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -38,13 +39,18 @@ func run(ctx context.Context, cfg RunnerConfig, tools executor, isReadOnly func(
 		!workerID(cfg.ID) || !label(cfg.Name) || cfg.Slots < 1 || cfg.Slots > maxSlots || !validURL(cfg.URL, cfg.AllowInsecure) {
 		return ErrConfig
 	}
+	if cfg.Relay {
+		// Older runner deployments may have writable source mounts. Only the
+		// authenticated relay flow accepts them; FFmpeg always gets O_RDONLY.
+		isReadOnly = nil
+	}
 	delay := time.Second
 	for ctx.Err() == nil {
 		caps, err := tools.Preflight(ctx)
 		if err != nil {
 			return err
 		}
-		h := hello{ID: cfg.ID, Name: cfg.Name, Version: cfg.Version, Slots: cfg.Slots, Capabilities: caps}
+		h := hello{ID: cfg.ID, Name: cfg.Name, Version: cfg.Version, Slots: cfg.Slots, Capabilities: caps, Relay: cfg.Relay}
 		for _, root := range cfg.Roots {
 			if _, err := markerProof(root, rand.Text(), isReadOnly); err == nil {
 				h.Roots = append(h.Roots, root.ID)
@@ -55,7 +61,7 @@ func run(ctx context.Context, cfg RunnerConfig, tools executor, isReadOnly func(
 				return ErrConfig
 			}
 			started := time.Now()
-			s := &runner{cfg: cfg, tools: tools, isReadOnly: isReadOnly, hello: h}
+			s := &runner{cfg: cfg, tools: tools, isReadOnly: isReadOnly, hello: h, transport: cfg.Transport}
 			err = s.connect(ctx)
 			if errors.Is(err, ErrConfig) || errors.Is(err, ErrCleanup) {
 				return err
@@ -99,6 +105,9 @@ func (s *runner) connect(ctx context.Context) error {
 	}
 	defer dir.Close()
 	s.spool = dir
+	if s.cfg.Relay && !privateDirectory(dir) {
+		return ErrStorage
+	}
 	// The open directory pins both the mount and this worker's exclusive
 	// use of it. Duplicated job descriptors share the same lock.
 	if readOnly(dir) || unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
@@ -143,7 +152,7 @@ func (s *runner) prove(ctx context.Context) error {
 	}
 	s.session = msg.Session
 	request, err := decode[challenge](msg.Body)
-	if err != nil || !randomID.MatchString(request.Nonce) || len(request.Roots) == 0 || len(request.Roots) > len(s.hello.Roots) {
+	if err != nil || request.Relay != s.cfg.Relay || !randomID.MatchString(request.Nonce) || len(request.Roots) == 0 || len(request.Roots) > len(s.hello.Roots) {
 		return ErrProtocol
 	}
 	response := proof{Markers: make(map[string]string)}
@@ -195,6 +204,14 @@ func (s *runner) proveSpool(ctx context.Context, test *scratch, response proof) 
 		return ErrStorage
 	}
 	response.SpoolHash = hashBytes(nonce[:])
+	if s.cfg.Relay {
+		// No shared mount in this mode. Prove local scratch can be sealed
+		// and read back, then relay the probe bytes for a monitor-side test.
+		response.RelayTest = make([]byte, len(nonce))
+		if _, err := io.ReadFull(test.reader, response.RelayTest); err != nil {
+			return ErrStorage
+		}
+	}
 	if err := s.send(ctx, "proof", response); err != nil {
 		return err
 	}

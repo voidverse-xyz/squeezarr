@@ -136,7 +136,8 @@ func (s *Store) reconsider(tx *sql.Tx) error {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE files SET status='pending',reason='profile_changed',revision=revision+1,generation=generation+1
-   WHERE removed_at=0 AND status IN ('ignored','queued') AND NOT EXISTS(SELECT 1 FROM removals d WHERE d.file_id=files.id AND d.settled_at=0) AND NOT EXISTS(SELECT 1 FROM publications p WHERE p.file_id=files.id AND p.settled_at=0)
+   WHERE removed_at=0 AND status IN ('ignored','queued') AND identity!='legacy-unverified:'||id
+    AND NOT EXISTS(SELECT 1 FROM removals d WHERE d.file_id=files.id AND d.settled_at=0) AND NOT EXISTS(SELECT 1 FROM publications p WHERE p.file_id=files.id AND p.settled_at=0)
     AND NOT EXISTS
     (SELECT 1 FROM jobs j WHERE j.file_id=files.id AND j.finished_at=0)`); err != nil {
 		return err

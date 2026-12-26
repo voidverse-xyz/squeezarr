@@ -341,6 +341,7 @@ export const en = {
         json_required: "The monitor requires a JSON request.",
         internal_error: "The monitor encountered an internal error. Check the event log.",
         legacy_import_paused: "The imported library is paused for review.",
+        legacy_activated: "Imported library activated. Processing remains paused.",
         legacy_review: "Awaiting review of the imported library.",
         legacy_unverified: "The imported file has not been verified.",
         legacy_rejected: "The earlier version rejected this conversion.",

@@ -111,7 +111,7 @@ func (s *Store) DetailsPage(ctx context.Context, id, token string, roots ...conf
  s.paused AND (`+readyRoot+`) AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.file_id=f.id AND j.finished_at=0)
  AND NOT EXISTS(SELECT 1 FROM publications p WHERE p.file_id=f.id AND p.reversed_by='' AND p.phase='clean'
   AND json_extract(p.journal,'$.retention')='retain' AND NOT coalesce(json_extract(p.journal,'$.expired'),0))
- AND NOT EXISTS(SELECT 1 FROM legacy_import)
+ AND NOT `+legacyProtected+`
  FROM files f JOIN roots r ON f.root_id=r.id CROSS JOIN settings s WHERE f.id=?`, id).Scan(&details.Unsettled, &details.CanDelete); err != nil {
 		return details, err
 	}

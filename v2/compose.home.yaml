@@ -1,0 +1,46 @@
+# Trusted LAN monitor for existing split movie/TV libraries.
+# Keep v1 state offline. This project owns a separate local v2 catalog.
+name: squeezarr-home
+services:
+    monitor:
+        image: ${SQUEEZARR_IMAGE:?select the tested local v2 image}
+        pull_policy: never
+        user: "1000:1000"
+        read_only: true
+        cap_drop: [ALL]
+        security_opt: [no-new-privileges:true]
+        restart: unless-stopped
+        stop_grace_period: 45s
+        pids_limit: 512
+        tmpfs:
+            - /tmp:rw,nosuid,nodev,size=64m,mode=1777
+        ports:
+            - "${SQUEEZARR_BIND_ADDRESS:-127.0.0.1}:${SQUEEZARR_HOST_PORT:-3002}:3000"
+        environment:
+            NODE_NAME: ${NODE_NAME:-monitor}
+            SQUEEZARR_HOME_LAN: "true"
+            SQUEEZARR_PASSWORD: ${SQUEEZARR_PASSWORD:-}
+            SQUEEZARR_PASSWORDLESS: ${SQUEEZARR_PASSWORDLESS:-false}
+            SQUEEZARR_RUNNER_TOKEN: ${SQUEEZARR_RUNNER_TOKEN:?use the existing worker token}
+            SQUEEZARR_PUBLICATION: disabled
+            SQUEEZARR_LOCAL_SLOTS: ${SQUEEZARR_LOCAL_SLOTS:-1}
+            CONFIG_DIR: /config/catalog
+        volumes:
+            - catalog:/config
+            - scratch:/scratch
+            - type: bind
+              source: ${SQUEEZARR_MOVIES_DIR:?select the enrolled movies directory}
+              target: /data/movies
+              read_only: true
+              bind:
+                  create_host_path: false
+            - type: bind
+              source: ${SQUEEZARR_TV_DIR:?select the enrolled TV directory}
+              target: /data/tv
+              read_only: true
+              bind:
+                  create_host_path: false
+
+volumes:
+    catalog: {}
+    scratch: {}

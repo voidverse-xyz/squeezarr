@@ -18,6 +18,7 @@ type frame struct {
 	Session string          `json:"session"`
 	Type    string          `json:"type"`
 	Body    json.RawMessage `json:"body"`
+	payload []byte
 }
 
 type hello struct {
@@ -27,6 +28,7 @@ type hello struct {
 	Roots        []string            `json:"roots"`
 	Slots        int                 `json:"slots"`
 	Capabilities engine.Capabilities `json:"capabilities"`
+	Relay        bool                `json:"relay,omitempty"`
 }
 
 func (h hello) valid(version string) bool {
@@ -47,11 +49,13 @@ func (h hello) valid(version string) bool {
 type challenge struct {
 	Nonce string   `json:"nonce"`
 	Roots []string `json:"roots"`
+	Relay bool     `json:"relay,omitempty"`
 }
 
 type proof struct {
 	Markers   map[string]string `json:"markers"`
 	SpoolHash string            `json:"spoolHash"`
+	RelayTest []byte            `json:"relayTest,omitempty"`
 }
 
 type pulse struct {
@@ -171,18 +175,33 @@ type link struct {
 	session string
 }
 
-func (l link) send(ctx context.Context, kind string, body any) error {
+func (l link) header(kind string, body any) ([]byte, error) {
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return ErrProtocol
+		return nil, ErrProtocol
 	}
 	data, err := json.Marshal(frame{Version: protocol, Session: l.session, Type: kind, Body: raw})
 	if err != nil || len(data) > maxMessage {
+		return nil, ErrProtocol
+	}
+	return data, nil
+}
+
+func (l link) send(ctx context.Context, kind string, body any) error {
+	data, err := l.header(kind, body)
+	if err != nil {
+		return err
+	}
+	return l.write(ctx, websocket.MessageText, data)
+}
+
+func (l link) write(ctx context.Context, kind websocket.MessageType, data []byte) error {
+	if len(data) > maxMessage {
 		return ErrProtocol
 	}
 	write, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
-	if err := l.conn.Write(write, websocket.MessageText, data); err != nil {
+	if err := l.conn.Write(write, kind, data); err != nil {
 		return ErrUnavailable
 	}
 	return nil
@@ -193,14 +212,26 @@ func (l link) read(ctx context.Context) (frame, error) {
 	if err != nil {
 		return frame{}, ErrUnavailable
 	}
-	if kind != websocket.MessageText || len(data) > maxMessage {
+	if len(data) > maxMessage {
+		return frame{}, ErrProtocol
+	}
+	// Binary messages carry one canonical JSON header, a newline and the
+	// exact requested bytes. Control messages stay text-only.
+	var payload []byte
+	if kind == websocket.MessageBinary {
+		data, payload, _ = bytes.Cut(data, []byte{'\n'})
+		if len(payload) == 0 || len(payload) > chunkSize {
+			return frame{}, ErrProtocol
+		}
+	} else if kind != websocket.MessageText {
 		return frame{}, ErrProtocol
 	}
 	msg, err := decode[frame](data)
 	newSession := l.session == "" && msg.Type == "challenge" && randomID.MatchString(msg.Session)
-	if err != nil || msg.Version != protocol || (!newSession && msg.Session != l.session) {
+	if err != nil || msg.Version != protocol || (!newSession && msg.Session != l.session) || (msg.Type == "chunk") != (payload != nil) {
 		return frame{}, ErrProtocol
 	}
+	msg.payload = payload
 	return msg, nil
 }
 

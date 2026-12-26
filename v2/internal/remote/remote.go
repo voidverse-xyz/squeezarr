@@ -6,6 +6,7 @@ package remote
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -49,8 +50,11 @@ var (
 )
 
 type PoolConfig struct {
-	Token         string
-	Version       string
+	Token   string
+	Version string
+	// Relay receives encoded bytes into private monitor scratch at SpoolDir.
+	// Otherwise SpoolDir is the parent of read-only worker shares.
+	Relay         bool
 	SpoolDir      string
 	Roots         []config.Root
 	AllowInsecure bool
@@ -59,15 +63,19 @@ type PoolConfig struct {
 }
 
 type RunnerConfig struct {
-	URL           string
-	ID            string
-	Name          string
-	Token         string
-	Version       string
+	URL     string
+	ID      string
+	Name    string
+	Token   string
+	Version string
+	// Relay uses local scratch and accepts legacy read-write media mounts.
+	// Source descriptors passed to the sandbox are always read-only.
+	Relay         bool
 	SpoolDir      string
 	Roots         []config.Root
 	Slots         int
 	AllowInsecure bool
+	Transport     http.RoundTripper
 	Engine        engine.Engine
 	// OnReady must return promptly. The initial false invalidates stale health
 	// state, and each true is paired with false on disconnect before draining.
@@ -99,7 +107,7 @@ type Job struct {
 	MaxBytes       int64
 }
 
-// Output is an open read-only descriptor on worker-controlled storage. Copy
+// Output is an open read-only descriptor on private or shared storage. Copy
 // exactly Bytes into a private file and verify SHA256 there before verification.
 // Always call Close, including on cancellation, to release the runner slot.
 type Output struct {

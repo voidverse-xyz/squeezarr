@@ -66,10 +66,15 @@ def environment(values):
 
 
 def generate(image, media, marker):
-    env = {"SQUEEZARR_ROOT_MARKER": marker}
+    env = {"SQUEEZARR_ROOT_MARKER": marker} if marker else {}
+    if not marker:
+        docker("run", "--rm", "--pull=never", "--network=none", *LIMITS,
+               *mount(media, "/data"), image, "enroll", "/data")
     fixture = """
         test "$(id -u):$(id -g)" = 1000:1000
-        printf '%s\\n' "$SQUEEZARR_ROOT_MARKER" > /data/.squeezarr-root
+        if test -n "${SQUEEZARR_ROOT_MARKER:-}"; then
+            printf '%s\\n' "$SQUEEZARR_ROOT_MARKER" > /data/.squeezarr-root
+        fi
         ffmpeg -nostdin -loglevel error -f lavfi -i testsrc2=size=640x360:rate=24 \
           -frames:v 480 -an -c:v libx264 -threads 2 -crf 4 -preset ultrafast \
           -pix_fmt yuv420p -color_trc bt709 -colorspace bt709 -color_primaries bt709 \
@@ -85,8 +90,9 @@ def generate(image, media, marker):
 
 
 class Lab:
-    def __init__(self, cleanup):
+    def __init__(self, cleanup, home=False):
         self.cleanup = cleanup
+        self.home = home
         self.retained = None
         self.name = "squeezarr-remote-" + secrets.token_hex(8)
         self.label = f"{LABEL}={self.name}"
@@ -99,7 +105,19 @@ class Lab:
         self.media = self.volume("media")
         self.config = self.volume("config")
         self.spools = {role: self.volume(role) for role in ("worker1", "worker2")}
-        self.original = generate(self.image, self.media, self.marker)
+        self.original = generate(self.image, self.media, None if home else self.marker)
+        # Separate copies model clients that see the same enrolled bytes under
+        # different device and inode numbers, without using a real network share.
+        self.inputs = {}
+        if home:
+            for role in self.spools:
+                replica = self.volume(f"{role}-input")
+                docker(
+                    "run", "--rm", "--pull=never", "--network=none", *LIMITS,
+                    *mount(self.media, "/source", True), *mount(replica, "/data"),
+                    "--entrypoint", "cp", self.image, "/source/.squeezarr-root", "/source/fixture.mkv", "/data/",
+                )
+                self.inputs[role] = replica
         # Populate fresh named volumes at the non-root mount points owned by
         # the image before attaching them read-only below /spools.
         for spool in self.spools.values():
@@ -158,6 +176,21 @@ class Lab:
             mounts = {"/input": (self.media, False), "/spool": (self.spools[role], True)}
 
         options = []
+        if self.home:
+            # A private, non-shared work directory on each participant.
+            # Even the monitor has no access to the workers' partial files.
+            del env["SQUEEZARR_INSECURE_WORKERS"], env["SQUEEZARR_ROOT_MARKER"]
+            if role == "monitor":
+                env["SQUEEZARR_HOME_LAN"] = "true"
+                mounts = {"/data": (self.media, True), "/config": (self.config, True)}
+                options.extend(["--tmpfs", "/scratch:rw,nosuid,nodev,size=512m,uid=1000,gid=1000,mode=0700"])
+            else:
+                env = {
+                    "HOST_IP": "monitor", "MONITOR_PORT": "3000", "NODE_NAME": role,
+                    "SQUEEZARR_RUNNER_TOKEN": env["SQUEEZARR_RUNNER_TOKEN"],
+                }
+                # Exercise both the old writable mount and the recommended read-only one.
+                mounts = {"/data": (self.inputs[role], role == "worker1"), "/spool": (self.spools[role], True)}
         for target, (volume, writable) in mounts.items():
             options.extend(mount(volume, target, not writable))
         alias = "denied" if invalid else role
@@ -266,6 +299,9 @@ class Lab:
     def pristine(self):
         digest = self.shell("sha256sum /data/fixture.mkv").split()[0]
         require(digest == self.original, "Source media changed")
+        if self.home:
+            require(not self.shell("find /scratch /spools -type f -print"), "Unexpected monitor scratch files")
+            return
         objects = self.shell("find /spools -type f -print")
         expected = f"/spools/worker1/{self.retained}" if self.retained else ""
         require(objects == expected, "Unexpected remaining or missing scratch objects")
@@ -301,12 +337,19 @@ class Lab:
         if crash:
             require(worker["scratchRecovery"], "Crash test requires user xattrs and stable file birth times")
         for container in (worker1, worker2):
+            if self.home:
+                docker("exec", container, "/bin/sh", "-ec",
+                       "test -r /data/fixture.mkv && test -w /spool && test ! -e /config/squeezarr.db")
+                continue
             docker(
                 "exec", container, "/bin/sh", "-ec",
                 "test ! -w /input && test -r /input/fixture.mkv && test -w /spool && test ! -e /config/squeezarr.db",
             )
         self.pristine()
-        print("Rejected the invalid token. Both enrolled workers see read-only media.", flush=True)
+        if self.home:
+            print("Legacy connection settings accepted. Invalid token rejected. No shared output mounts.", flush=True)
+        else:
+            print("Rejected the invalid token. Both enrolled workers see read-only media.", flush=True)
 
         self.pause("worker2", True)
         if fallback:
@@ -326,7 +369,12 @@ class Lab:
         wait_for("lease loss", lambda: self.encode_job().get("status") == "waiting")
         self.shell("test ! -e /data/fixture.hevc.mkv")
         if crash:
-            partial = self.shell("find /spools/worker1 -type f -name 'scratch-*' -print").splitlines()
+            if self.home:
+                partial = docker("run", "--rm", "--pull=never", "--network=none", *LIMITS,
+                                 *mount(self.spools["worker1"], "/spool", True), "--entrypoint", "find",
+                                 self.image, "/spool", "-type", "f", "-name", "scratch-*", "-print").splitlines()
+            else:
+                partial = self.shell("find /spools/worker1 -type f -name 'scratch-*' -print").splitlines()
             require(len(partial) == 1, "SIGKILL did not leave exactly one abandoned encode")
             self.leave_unowned_file()
         else:
@@ -355,6 +403,16 @@ class Lab:
         job = wait_for("worker2 verified publication", finished, timeout=360)
         require(job["workerId"] == "worker2" and job["attempts"] == 2, "Unexpected lease history")
         self.pristine()
+        if self.home:
+            for container in (worker1, worker2):
+                digest = docker("exec", container, "sha256sum", "/data/fixture.mkv").split()[0]
+                require(digest == self.original, "Worker source changed")
+                docker("exec", container, "test", "!", "-e", "/data/fixture.hevc.mkv")
+                objects = docker("exec", container, "find", "/spool", "-type", "f", "-print")
+                expected = f"/spool/{self.retained}" if self.retained and container == worker1 else ""
+                require(objects == expected, "Worker scratch cleanup mismatch")
+                if expected:
+                    require(docker("exec", container, "cat", expected) == "unowned", "Unclaimed object changed")
         output = self.shell(
             "ffprobe -v error -count_frames -select_streams v:0 "
             "-show_entries stream=codec_name,nb_read_frames,pix_fmt -of json /data/fixture.hevc.mkv"
@@ -380,8 +438,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--crash", action="store_true", help="kill the worker during encoding and verify recovery")
     parser.add_argument("--fallback", action="store_true", help="test hardware admission and opt-in software fallback")
+    parser.add_argument("--home", action="store_true", help="test v1 connection settings and private output relay")
+    parser.add_argument("--image", default=IMAGE, help="local image tag to test, never pulled")
     args = parser.parse_args()
+    IMAGE = args.image
     check_space()
     with ExitStack() as cleanup:
-        Lab(cleanup).check(args.crash, args.fallback)
+        Lab(cleanup, args.home).check(args.crash, args.fallback)
     print("Removed all lab containers, named volumes and the isolated network.")

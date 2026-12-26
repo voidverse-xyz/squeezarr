@@ -349,6 +349,7 @@ export const es: Strings = {
         json_required: "El monitor requiere una solicitud JSON.",
         internal_error: "El monitor detectó un error interno. Consulta el registro.",
         legacy_import_paused: "Biblioteca importada en pausa para revisión.",
+        legacy_activated: "Biblioteca importada activada. El procesamiento sigue en pausa.",
         legacy_review: "Pendiente de revisión de la biblioteca importada.",
         legacy_unverified: "El archivo importado aún no se ha verificado.",
         legacy_rejected: "La versión anterior rechazó esta conversión.",
