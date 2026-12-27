@@ -39,11 +39,14 @@ func (m *Monitor) publish(ctx context.Context, t store.Task, root config.Root, p
 	if err != nil {
 		return storageFault{storage.Reason(err)}
 	}
+	delivered := m.homeLAN && t.WorkerID != "local"
 	candidate := out.File
-	if smb {
-		// Local encodes and relayed outputs already have private scratch.
-		// Isolate a shared worker file or a selected adjacent output first.
-		if t.ManualResult != "" || (t.WorkerID != "local" && !m.relay) {
+	if delivered != (candidate == nil) {
+		return remote.ErrProtocol
+	}
+	if smb && !delivered {
+		// Only shared-spool and manual SMB results need a private monitor copy.
+		if t.ManualResult != "" || t.WorkerID != "local" {
 			candidate, err = m.privateCandidate(ctx, out)
 			if err != nil {
 				return err
@@ -59,10 +62,16 @@ func (m *Monitor) publish(ctx context.Context, t store.Task, root config.Root, p
 		}
 		session.Verified = &facts
 	}
-	j, err := publisher.Prepare(ctx, publication.Request{
+	req := publication.Request{
 		Source: t.Path, Identity: t.Identity, SourceDigest: before.Digest,
 		OutputDigest: out.SHA256, Plan: plan, Retention: retention, Verified: session.Verified,
-	}, candidate)
+	}
+	var j publication.Journal
+	if delivered {
+		j, err = publisher.Adopt(ctx, req, t.Lease, out.Bytes)
+	} else {
+		j, err = publisher.Prepare(ctx, req, candidate)
+	}
 	if err != nil {
 		return m.afterError(ctx, j.ID, err)
 	}
@@ -70,7 +79,7 @@ func (m *Monitor) publish(ctx context.Context, t store.Task, root config.Root, p
 	if err := out.Close(); err != nil {
 		return m.afterError(ctx, j.ID, err)
 	}
-	if !j.OnSMB() {
+	if session.Verified == nil {
 		stage, err := publisher.OpenStage(ctx, j)
 		if err != nil {
 			return m.afterError(ctx, j.ID, err)

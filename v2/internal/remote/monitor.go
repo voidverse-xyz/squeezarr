@@ -101,10 +101,6 @@ func (p *Pool) accept(s *peer, msg frame) (*renewal, error) {
 			s.worker.AvailableBytes = 0
 		}
 		a.result <- r
-	case "chunk":
-		if err := p.deliver(s, msg); err != nil {
-			return nil, err
-		}
 	case "released":
 		v, err := decode[released](msg.Body)
 		a := s.jobs[v.Owner.Lease]

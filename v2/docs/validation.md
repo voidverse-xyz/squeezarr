@@ -8,7 +8,13 @@ The [SMB checks](testing.md#optional-smb-integration-checks) ran in an isolated 
 
 The disconnect test injected a transport error after moving the original, hid the enrolled test marker and restored it. The monitor waited for two healthy samples before restoring the original. Actual NAS power loss, prolonged network partitions, independent modifying clients and other NAS implementations remain untested.
 
-## Home LAN candidate
+## Direct Home LAN delivery
+
+The Home LAN lab used a shared writable test library, private render-node spools, zero monitor encoding slots and 1 MiB of monitor scratch. After the first worker was killed, the second worker completed a 480-frame encode. The monitor verified the output and the original checksum. A separate shared-spool run with read-only worker media also passed.
+
+On a mounted SMB 3.1.1 test share, the worker copied a finished render beside the source. The temporary and published filenames identified the same inode. The monitor applied an overwrite policy, restored the original byte-for-byte on rollback, and removed only the stage when a savings threshold rejected another encode. These tests used separate containers on one host. Independent NAS clients and real link outages still need testing.
+
+## Earlier Home LAN candidate
 
 - All 13 Go test packages passed with the race detector, media fixtures and large import enabled. There were 591 passing tests and subtests with zero skips. Formatting, vet, TypeScript, production web build and 51 web tests passed.
 - The [remote lab](../tests/remote/README.md) passed in shared-spool mode and in home mode with independent copies of each input. Home mode rejected an invalid token, recovered after a worker was killed and verified 480 frames of 10-bit HEVC on retry. The original bytes and unrelated scratch entry survived. The monitor and workers had no shared output mount.

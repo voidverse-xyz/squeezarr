@@ -33,7 +33,6 @@ type attempt struct {
 	cancel   context.CancelFunc
 	ending   bool
 	done     *completion
-	sent     int64
 }
 
 type completion struct {
@@ -173,8 +172,6 @@ func (w *workLoop) handle(msg frame) error {
 			return err
 		}
 		return w.start(o)
-	case "fetch":
-		return w.fetch(msg)
 	case "renew":
 		r, err := decode[renewal](msg.Body)
 		if err != nil || r.Sequence != w.renewed+1 || r.Sequence > w.sent || len(r.Leases) > w.hello.Slots {
@@ -206,9 +203,6 @@ func (w *workLoop) handle(msg frame) error {
 		if err != nil || j == nil || o != j.offer.Owner || j.ending || (msg.Type == "receipt" && j.done == nil) {
 			return ErrProtocol
 		}
-		if msg.Type == "receipt" && w.cfg.Relay && j.sent != j.done.result.Bytes {
-			return ErrProtocol
-		}
 		j.ending = true
 		j.cancel()
 		if j.done != nil {
@@ -223,6 +217,9 @@ func (w *workLoop) handle(msg frame) error {
 func (w *workLoop) start(o offer) error {
 	if err := o.validate(); err != nil {
 		return err
+	}
+	if w.cfg.HomeLAN != (o.Stage != "") {
+		return ErrProtocol
 	}
 	if len(w.jobs) >= w.hello.Slots || !slices.Contains(w.roots, o.RootID) || !supports(w.hello.Capabilities, o.Args) {
 		return ErrProtocol

@@ -11,6 +11,7 @@ import (
 
 	"squeezarr/v2/internal/engine"
 	"squeezarr/v2/internal/media"
+	"squeezarr/v2/internal/storage"
 )
 
 type assignment struct {
@@ -28,14 +29,9 @@ type assignment struct {
 	acknowledged chan struct{}
 	result       chan result
 	cleaned      chan bool
-	pull         *pull
 }
 
 func (p *Pool) reserve(ctx context.Context, workerID string, j Job, o offer) (*peer, *assignment, error) {
-	var free int64
-	if p.cfg.Relay {
-		free = p.relayCapacity()
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -61,9 +57,6 @@ func (p *Pool) reserve(ctx context.Context, workerID string, j Job, o offer) (*p
 	if remaining < j.MaxBytes {
 		return nil, nil, ErrCapacity
 	}
-	if p.cfg.Relay && !p.canReceive(free, j.MaxBytes) {
-		return nil, nil, ErrCapacity
-	}
 	a := &assignment{owner: o.Owner, limit: j.MaxBytes, deadline: time.Now().Add(ackTimeout),
 		samples: make(chan progress, 1), acknowledged: make(chan struct{}), result: make(chan result, 1), cleaned: make(chan bool, 1)}
 	s.jobs[j.Lease] = a
@@ -76,6 +69,9 @@ func (p *Pool) Encode(ctx context.Context, workerID string, j Job, notify func(e
 		Owner: owner{ID: j.ID, Lease: j.Lease, Scratch: rand.Text()}, RootID: j.RootID,
 		RelativePath: j.RelativePath, ExpectedSHA256: j.ExpectedSHA256,
 		Args: slices.Clone(j.Plan.Args), Extension: j.Plan.Extension, MaxBytes: j.MaxBytes,
+	}
+	if p.cfg.HomeLAN {
+		o.Stage = storage.RenderPath(o.RelativePath, o.Owner.Lease)
 	}
 	if err := o.validate(); err != nil {
 		return Output{}, err
@@ -109,12 +105,7 @@ func (p *Pool) Encode(ctx context.Context, workerID string, j Job, notify func(e
 	}
 
 	var f *os.File
-	if p.cfg.Relay {
-		f, err = p.receiveOutput(ctx, s, a, r)
-		if err != nil {
-			return Output{}, errors.Join(err, p.release(s, a, true))
-		}
-	} else {
+	if !p.cfg.HomeLAN {
 		f, err = p.openOutput(workerID, a.owner.Scratch, r.Bytes)
 	}
 	if err != nil {
@@ -122,7 +113,13 @@ func (p *Pool) Encode(ctx context.Context, workerID string, j Job, notify func(e
 		s.cancel()
 		return Output{}, errors.Join(err, releaseErr)
 	}
-	closeOutput := sync.OnceValue(func() error { return errors.Join(f.Close(), p.release(s, a, false)) })
+	closeOutput := sync.OnceValue(func() error {
+		var closeErr error
+		if f != nil {
+			closeErr = f.Close()
+		}
+		return errors.Join(closeErr, p.release(s, a, false))
+	})
 	if ctx.Err() != nil || s.ctx.Err() != nil {
 		return Output{}, errors.Join(ErrUnavailable, ctx.Err(), closeOutput())
 	}
@@ -187,7 +184,7 @@ func (last *progress) advance(next progress) bool {
 	return true
 }
 
-// A slot remains reserved through the private copy. A receipt or cancellation
+// A slot stays reserved through handoff. A receipt or cancellation
 // is complete only after the runner confirms its process stopped and it removed
 // its own scratch file. Loss of that proof invalidates this whole session.
 func (p *Pool) release(s *peer, a *assignment, cancelled bool) error {

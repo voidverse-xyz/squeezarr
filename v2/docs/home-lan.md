@@ -2,7 +2,7 @@
 
 One monitor serves the dashboard and render nodes on the same port. Upgrade the monitor and all render nodes to the **same V2 image**. Keep the original monitor address, published port, worker token, node names and container media paths. V1 workers cannot join V2.
 
-Use an isolated catalog and synthetic media first. Keep the original database and its image for rollback. The supplied templates default to read-only media with publication disabled. The [two-worker test](../tests/remote/README.md) exercises actual encoding with disposable media.
+Use an isolated catalog and synthetic media first. Keep the original database and its image for rollback. The monitor defaults to read-only media with publication disabled. Home LAN workers need writable media mounts to create temporary files. The [two-worker test](../tests/remote/README.md) exercises actual encoding with disposable media.
 
 ## 1. Distribute one image
 
@@ -27,7 +27,7 @@ docker run --rm --pull never --network none --read-only --cap-drop ALL \
   "$SQUEEZARR_IMAGE" enroll /data/movies /data/tv
 ```
 
-For a single existing `/data` bind, mount just that directory and run `enroll /data`. Use one layout consistently. A marker at `/data` takes precedence over split roots. Do not create a second enrollment on another client. A copied test library must include its original markers. Keep the catalog tied to that library. Start a new catalog for different media.
+For a single existing `/data` bind, mount just that directory and run `enroll /data`. Use one layout consistently. A marker at `/data` takes precedence over split roots. Do not create a second enrollment on another client. Both sides must see the same shared directories. Independent copies with identical markers cannot deliver a render. Keep the catalog tied to that library. Start a new catalog for different media.
 
 ## 3. Start the monitor
 
@@ -37,7 +37,7 @@ Keep private environment files outside the checkout. Each host needs `SQUEEZARR_
 docker compose --env-file "$MONITOR_ENV" -f compose.home.yaml up -d --no-build --pull never --wait
 ```
 
-**Every client that can reach a passwordless dashboard has admin access.** Home mode uses unencrypted worker WebSockets on a trusted private network. Anyone observing that connection could read the worker token or encoded data. Keep the listener off public networks, port forwards and untrusted proxies. The plaintext worker checks the private or loopback address it dials, ignores proxy variables and rejects redirects. The monitor checks the connecting peer. NAT or a proxy can hide the actual sender.
+**Every client that can reach a passwordless dashboard has admin access.** Home mode uses unencrypted worker WebSockets on a trusted private network. Anyone observing that connection could read the worker token or job metadata. Keep the listener off public networks, port forwards and untrusted proxies. The plaintext worker checks the private or loopback address it dials, ignores proxy variables and rejects redirects. The monitor checks the connecting peer. NAT or a proxy can hide the actual sender.
 
 ## 4. Connect each render node
 
@@ -47,9 +47,16 @@ Keep `HOST_IP` as the private monitor address or LAN hostname without a scheme o
 docker compose --env-file "$WORKER_ENV" -f compose.home.worker.yaml up -d --no-build --pull never --wait
 ```
 
-The monitor template selects `SQUEEZARR_HOME_LAN=true`. On a worker, `HOST_IP` selects this mode automatically. It constructs the V2 route `/ws/runner/v2` and derives a worker ID from the node name unless `SQUEEZARR_WORKER_ID` is set. The worker keeps a private writable `/spool`. A read-only container needs a local volume at that path. An existing writable media bind works in home mode. Prefer read-only binds on workers.
+The monitor template selects `SQUEEZARR_HOME_LAN=true`. On a worker, `HOST_IP` selects this mode automatically. It constructs the V2 route `/ws/runner/v2` and derives a worker ID from the node name unless `SQUEEZARR_WORKER_ID` is set. The worker keeps a private writable `/spool`. A read-only container needs a local volume at that path. The Home LAN template mounts the movie and TV directories read-write. Older Home LAN workers and monitors must be upgraded together.
 
-The worker opens sources read-only and sends the encoded result over its authenticated connection in bounded chunks. The monitor reserves space in its private `/scratch`, checks size and digest and verifies the output before publication. No shared output folder is required. Budget local space on both hosts for concurrent jobs. A disconnect invalidates the assignment.
+### How a render reaches the monitor
+
+1. The monitor assigns an enrolled root, a relative source path, an encoding plan and a unique hidden path beside the source. Each attempt gets a different `.squeezarr-<id>.stage` name.
+2. FFmpeg reads the source through a read-only descriptor and renders into private worker storage. Only after success does the worker exclusively create the assigned file and copy the render. It flushes and closes the file before reporting its size and SHA-256. WebSocket messages carry job metadata only. There is no video transfer fallback.
+3. The monitor derives the path from its own lease, checks the source, reads the staged bytes, compares size and SHA-256, and verifies the video. It alone applies rejection, adjacent output, overwrite, retention and rollback policies. It checks the file again before publication.
+4. The worker removes only its own local scratch. A failed or disconnected copy may leave an unverified hidden stage. Scans exclude it and retries use fresh names. Preserve such files until the associated attempt and any recovery journal have been reviewed.
+
+Grant each trusted render node permission to read media and create new files in the relevant folders. Use NAS ACLs to deny modification and deletion of originals wherever supported. The application opens originals read-only, but a writable bind itself grants whatever the underlying NAS account permits. Ensure the monitor can read, lease, rename and clean up the worker-created file. Use compatible UID and permission mappings on each host. Keep enough local worker storage for concurrent renders. The monitor does not receive or store another full copy for these jobs. Local encoding and manual SMB replacement can still use monitor scratch. A disconnect invalidates the assignment.
 
 For encrypted home mode, supply the monitor TLS certificate and key as described in [operations](operations.md). Give the worker `SQUEEZARR_HOME_LAN=true`, a trusted `wss://` endpoint in `SQUEEZARR_RUNNER_URL` and no `HOST_IP`. Use a private Compose override for those settings. The original V2 shared-spool option remains available with home mode off.
 

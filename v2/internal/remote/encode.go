@@ -17,6 +17,8 @@ func (w *workLoop) encode(ctx context.Context, o offer, dir *os.File) completion
 	done := completion{dir: dir, result: result{Owner: o.Owner}}
 	if err := w.execute(ctx, o, &done); err != nil {
 		switch {
+		case errors.Is(err, ErrCapacity):
+			done.result.Failure = "capacity"
 		case errors.Is(err, ErrSource):
 			done.result.Failure = "source"
 		case errors.Is(err, ErrStorage), errors.Is(err, engine.ErrStorage):
@@ -64,7 +66,7 @@ func (w *workLoop) execute(ctx context.Context, o offer, done *completion) error
 	}
 	defer source.Close()
 	flags, err := unix.FcntlInt(source.Fd(), unix.F_GETFL, 0)
-	if err != nil || flags&unix.O_ACCMODE != unix.O_RDONLY || (!w.cfg.Relay && !w.isReadOnly(source)) {
+	if err != nil || flags&unix.O_ACCMODE != unix.O_RDONLY || !w.mountAllowed(source) {
 		return ErrStorage
 	}
 	before, err := storage.Inspect(source)
@@ -123,7 +125,13 @@ func (w *workLoop) execute(ctx context.Context, o offer, done *completion) error
 		return ErrSource
 	}
 	checked.Close()
-	sum, n, err := hashFile(ctx, done.file.reader, func(n int64) { sample("digest", engine.Progress{Bytes: n}) })
+	var sum string
+	var n int64
+	if w.cfg.HomeLAN {
+		sum, n, err = copyRender(ctx, current, o, done.file.reader, func(n int64) { sample("copying", engine.Progress{Bytes: n}) })
+	} else {
+		sum, n, err = hashFile(ctx, done.file.reader, func(n int64) { sample("digest", engine.Progress{Bytes: n}) })
+	}
 	if err != nil {
 		return err
 	}

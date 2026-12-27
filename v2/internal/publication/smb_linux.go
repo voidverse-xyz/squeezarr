@@ -58,15 +58,22 @@ func smbOptions(lines *bufio.Scanner, id string) error {
 
 const smbSettle = 1500 * time.Millisecond
 
-// The server can assign the final timestamps on close. Bind that observation
-// to the inode just created, then require exact identities for all later reads.
-func (d *directory) closedProof(ctx context.Context, name string, written Proof) (Proof, error) {
+func waitForClose(ctx context.Context) error {
 	// Linux CIFS can defer closing a write handle past close(2). Allow the
 	// default one-second cache to expire; never relax the subsequent checks.
 	select {
 	case <-ctx.Done():
-		return Proof{}, ctx.Err()
+		return ctx.Err()
 	case <-time.After(smbSettle):
+		return nil
+	}
+}
+
+// The server can assign the final timestamps on close. Bind that observation
+// to the inode just created, then require exact identities for all later reads.
+func (d *directory) closedProof(ctx context.Context, name string, written Proof) (Proof, error) {
+	if err := waitForClose(ctx); err != nil {
+		return Proof{}, err
 	}
 	f, err := d.open(name, false)
 	if err != nil {

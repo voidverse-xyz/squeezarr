@@ -11,6 +11,7 @@ import (
 
 	"squeezarr/v2/internal/engine"
 	"squeezarr/v2/internal/media"
+	"squeezarr/v2/internal/storage"
 )
 
 type frame struct {
@@ -18,7 +19,6 @@ type frame struct {
 	Session string          `json:"session"`
 	Type    string          `json:"type"`
 	Body    json.RawMessage `json:"body"`
-	payload []byte
 }
 
 type hello struct {
@@ -28,7 +28,7 @@ type hello struct {
 	Roots        []string            `json:"roots"`
 	Slots        int                 `json:"slots"`
 	Capabilities engine.Capabilities `json:"capabilities"`
-	Relay        bool                `json:"relay,omitempty"`
+	HomeLAN      bool                `json:"homeLAN,omitempty"`
 }
 
 func (h hello) valid(version string) bool {
@@ -47,15 +47,14 @@ func (h hello) valid(version string) bool {
 }
 
 type challenge struct {
-	Nonce string   `json:"nonce"`
-	Roots []string `json:"roots"`
-	Relay bool     `json:"relay,omitempty"`
+	Nonce   string   `json:"nonce"`
+	Roots   []string `json:"roots"`
+	HomeLAN bool     `json:"homeLAN,omitempty"`
 }
 
 type proof struct {
 	Markers   map[string]string `json:"markers"`
-	SpoolHash string            `json:"spoolHash"`
-	RelayTest []byte            `json:"relayTest,omitempty"`
+	SpoolHash string            `json:"spoolHash,omitempty"`
 }
 
 type pulse struct {
@@ -77,12 +76,13 @@ type owner struct {
 	Scratch string `json:"scratch"`
 }
 
-// Only encode options cross the wire. Do not send publication settings, paths
-// on the monitor, executable names, or a destination selected by a client.
+// The sole writable path is a reserved sibling bound to this lease.
+// All media paths are relative to the enrolled root on each peer.
 type offer struct {
 	Owner          owner    `json:"owner"`
 	RootID         string   `json:"rootId"`
 	RelativePath   string   `json:"relativePath"`
+	Stage          string   `json:"stage,omitempty"`
 	ExpectedSHA256 string   `json:"expectedSha256"`
 	Args           []string `json:"args"`
 	Extension      string   `json:"extension"`
@@ -92,6 +92,9 @@ type offer struct {
 func (o offer) validate() error {
 	if !randomID.MatchString(o.Owner.ID) || !randomID.MatchString(o.Owner.Lease) || !randomID.MatchString(o.Owner.Scratch) ||
 		!identifier.MatchString(o.RootID) || !validSource(o.RelativePath) || !digest.MatchString(o.ExpectedSHA256) || o.MaxBytes <= 0 {
+		return ErrProtocol
+	}
+	if o.Stage != "" && o.Stage != storage.RenderPath(o.RelativePath, o.Owner.Lease) {
 		return ErrProtocol
 	}
 	if _, err := media.Muxer(o.Extension); err != nil || media.ValidateArgs(o.Args) != nil ||
@@ -113,7 +116,7 @@ func (p progress) order() int {
 		return 1
 	case "encoding":
 		return 2
-	case "digest":
+	case "digest", "copying":
 		return 3
 	default:
 		return 0
@@ -175,33 +178,18 @@ type link struct {
 	session string
 }
 
-func (l link) header(kind string, body any) ([]byte, error) {
+func (l link) send(ctx context.Context, kind string, body any) error {
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return nil, ErrProtocol
+		return ErrProtocol
 	}
 	data, err := json.Marshal(frame{Version: protocol, Session: l.session, Type: kind, Body: raw})
 	if err != nil || len(data) > maxMessage {
-		return nil, ErrProtocol
-	}
-	return data, nil
-}
-
-func (l link) send(ctx context.Context, kind string, body any) error {
-	data, err := l.header(kind, body)
-	if err != nil {
-		return err
-	}
-	return l.write(ctx, websocket.MessageText, data)
-}
-
-func (l link) write(ctx context.Context, kind websocket.MessageType, data []byte) error {
-	if len(data) > maxMessage {
 		return ErrProtocol
 	}
 	write, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
-	if err := l.conn.Write(write, kind, data); err != nil {
+	if err := l.conn.Write(write, websocket.MessageText, data); err != nil {
 		return ErrUnavailable
 	}
 	return nil
@@ -212,26 +200,14 @@ func (l link) read(ctx context.Context) (frame, error) {
 	if err != nil {
 		return frame{}, ErrUnavailable
 	}
-	if len(data) > maxMessage {
-		return frame{}, ErrProtocol
-	}
-	// Binary messages carry one canonical JSON header, a newline and the
-	// exact requested bytes. Control messages stay text-only.
-	var payload []byte
-	if kind == websocket.MessageBinary {
-		data, payload, _ = bytes.Cut(data, []byte{'\n'})
-		if len(payload) == 0 || len(payload) > chunkSize {
-			return frame{}, ErrProtocol
-		}
-	} else if kind != websocket.MessageText {
+	if kind != websocket.MessageText || len(data) > maxMessage {
 		return frame{}, ErrProtocol
 	}
 	msg, err := decode[frame](data)
 	newSession := l.session == "" && msg.Type == "challenge" && randomID.MatchString(msg.Session)
-	if err != nil || msg.Version != protocol || (!newSession && msg.Session != l.session) || (msg.Type == "chunk") != (payload != nil) {
+	if err != nil || msg.Version != protocol || (!newSession && msg.Session != l.session) {
 		return frame{}, ErrProtocol
 	}
-	msg.payload = payload
 	return msg, nil
 }
 

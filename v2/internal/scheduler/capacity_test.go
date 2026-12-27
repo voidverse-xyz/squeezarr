@@ -36,42 +36,16 @@ func TestCapacityReservesOutstandingClaims(t *testing.T) {
 	}
 }
 
-func TestRelayCapacitySharesMonitorScratchAcrossWorkers(t *testing.T) {
+func TestHomeLANCapacityUsesOnlyTheAssignedWorkerSpool(t *testing.T) {
 	const mb = 1 << 20
-	// This snapshot has 10 MiB reserved locally and 8 MiB on each of two
-	// runners. All three results must eventually fit on the monitor.
 	active := map[string]*store.Task{
-		"first":  {WorkerID: "local", Bytes: 5 * mb},
-		"second": {WorkerID: "one", Bytes: 1},
-		"third":  {WorkerID: "two", Bytes: 4 * mb},
+		"local": {WorkerID: "local", Bytes: 128 * mb},
+		"peer":  {WorkerID: "two", Bytes: 128 * mb},
+		"own":   {WorkerID: "one", Bytes: 1},
 	}
-	for _, tc := range []struct {
-		name, worker       string
-		available, scratch int64
-		slots              int
-		want               int64
-	}{
-		{"local counts remote allocations", "local", 40, 40, 2, 7},
-		{"remote counts all allocations once", "one", 40, 40, 2, 7},
-		{"private spool limits worker", "one", 18, 40, 2, 5},
-		{"other workers use no private space or slots", "three", 8, 40, 1, 4},
-		{"no room for minimum output", "three", 64, 33, 1, 0},
-		{"scratch shrank below reservation", "local", 16, 16, 2, 0},
-		{"no slot", "two", 40, 40, 1, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := capacity{offer: store.Offer{WorkerID: tc.worker}, slots: tc.slots,
-				available: tc.available * mb, relay: true, scratch: tc.scratch * mb}
-			if got := c.maxSourceBytes(active); got != tc.want*mb {
-				t.Fatalf("max source bytes %d, want %d", got, tc.want*mb)
-			}
-		})
-	}
-	// Every offer in a dispatch cycle must see claims made earlier in it.
-	c := capacity{offer: store.Offer{WorkerID: "next"}, slots: 1, available: 64 * mb, relay: true, scratch: 40 * mb}
-	active["fourth"] = &store.Task{WorkerID: "three", Bytes: 1}
-	if c.maxSourceBytes(active) != 0 {
-		t.Fatal("overbooked monitor scratch within a dispatch cycle")
+	c := capacity{offer: store.Offer{WorkerID: "one"}, slots: 2, available: 18 * mb}
+	if got := c.maxSourceBytes(active); got != 5*mb {
+		t.Fatalf("worker budget %d", got)
 	}
 }
 

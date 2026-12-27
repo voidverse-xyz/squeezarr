@@ -279,3 +279,66 @@ func TestAdjacentAllocatesNewNumbersAndPreservesOccupiedFiles(t *testing.T) {
 	f.check(completed.Destination, encodedData)
 	f.check("worker", encodedData)
 }
+
+func TestHomeLANStageMustMatchTheAssignedAttempt(t *testing.T) {
+	for _, scenario := range []string{"wrong-lease", "wrong-size", "wrong-digest", "mutated", "abort", "commit"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newFixture(t)
+			ctx := t.Context()
+			lease := "worker-attempt"
+			stage := storage.RenderPath(f.request.Source, lease)
+			f.write(stage, encodedData)
+			before, err := os.Stat(f.path(stage))
+			if err != nil {
+				t.Fatal(err)
+			}
+			size := before.Size()
+			switch scenario {
+			case "wrong-lease":
+				lease = "new-attempt"
+			case "wrong-size":
+				size++
+			case "wrong-digest":
+				f.request.OutputDigest = f.request.SourceDigest
+			}
+			j, err := f.publisher.Adopt(ctx, f.request, lease, size)
+			if scenario == "wrong-lease" || scenario == "wrong-size" || scenario == "wrong-digest" {
+				if err == nil || len(f.phases) != 0 {
+					t.Fatal("untrusted stage accepted")
+				}
+				f.check(stage, encodedData)
+				f.check(f.request.Source, originalData)
+				return
+			}
+			if err != nil || j.Stage != stage || j.Phase != Staged || !slices.Equal(f.phases, []string{Staged}) {
+				t.Fatal("stage not journaled", err)
+			}
+			f.check(f.request.Source, originalData)
+			switch scenario {
+			case "mutated":
+				f.write(stage, "changed")
+				if _, err := f.publisher.Commit(ctx, j); !errors.Is(err, ErrChanged) {
+					t.Fatal("changed result accepted", err)
+				}
+				f.check(j.Source, originalData)
+			case "abort":
+				if _, err := f.publisher.Abort(ctx, j); err != nil {
+					t.Fatal(err)
+				}
+				f.check(j.Source, originalData)
+				f.missing(stage)
+			case "commit":
+				if _, err := f.publisher.Commit(ctx, j); err != nil {
+					t.Fatal(err)
+				}
+				after, err := os.Stat(f.path(j.Destination))
+				if err != nil || !os.SameFile(before, after) {
+					t.Fatal("monitor recopied the render", err)
+				}
+				f.check(j.Backup, originalData)
+				f.check(j.Destination, encodedData)
+				f.missing(stage)
+			}
+		})
+	}
+}

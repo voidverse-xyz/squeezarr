@@ -9,6 +9,7 @@ import (
 
 	"squeezarr/v2/internal/media"
 	"squeezarr/v2/internal/publication"
+	"squeezarr/v2/internal/storage"
 )
 
 // Publication binds a filesystem journal to an exact attempt. Reconciliation
@@ -199,7 +200,12 @@ func (p *PublicationSession) begin(ctx context.Context, tx *sql.Tx, j publicatio
 			return err
 		}
 	} else {
-		if j.Phase != publication.Reserved || j.Original.Identity != t.Identity || j.Original.Bytes != t.Bytes {
+		// An already copied worker stage enters the journal with the monitor's
+		// measured proof. Only this remote attempt can claim its exact name.
+		delivered := j.Phase == publication.Staged && t.WorkerID != "" && t.WorkerID != "local" &&
+			t.Lease != "" && j.ID == storage.RenderID(t.Lease) && j.Stage == storage.RenderPath(t.Path, t.Lease) &&
+			j.Output.Identity != "" && j.Output.Stable != "" && j.Output.Bytes > 0 && j.Output.Digest != ""
+		if (!delivered && j.Phase != publication.Reserved) || j.Original.Identity != t.Identity || j.Original.Bytes != t.Bytes {
 			return ErrConflict
 		}
 		if j.Mode == media.Overwrite {

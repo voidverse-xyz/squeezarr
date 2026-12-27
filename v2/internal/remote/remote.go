@@ -1,6 +1,6 @@
 // Package remote joins authenticated v2 runners to a single monitor. A live
-// lease allows creating one private scratch object. It never grants authority
-// to publish, choose a destination, or modify the media library.
+// lease permits private encoding and, on a home LAN, exclusive creation of
+// one monitor-assigned stage. Only the monitor can publish a result.
 package remote
 
 import (
@@ -50,11 +50,9 @@ var (
 )
 
 type PoolConfig struct {
-	Token   string
-	Version string
-	// Relay receives encoded bytes into private monitor scratch at SpoolDir.
-	// Otherwise SpoolDir is the parent of read-only worker shares.
-	Relay         bool
+	Token         string
+	Version       string
+	HomeLAN       bool
 	SpoolDir      string
 	Roots         []config.Root
 	AllowInsecure bool
@@ -63,14 +61,12 @@ type PoolConfig struct {
 }
 
 type RunnerConfig struct {
-	URL     string
-	ID      string
-	Name    string
-	Token   string
-	Version string
-	// Relay uses local scratch and accepts legacy read-write media mounts.
-	// Source descriptors passed to the sandbox are always read-only.
-	Relay         bool
+	URL           string
+	ID            string
+	Name          string
+	Token         string
+	Version       string
+	HomeLAN       bool
 	SpoolDir      string
 	Roots         []config.Root
 	Slots         int
@@ -107,9 +103,8 @@ type Job struct {
 	MaxBytes       int64
 }
 
-// Output is an open read-only descriptor on private or shared storage. Copy
-// exactly Bytes into a private file and verify SHA256 there before verification.
-// Always call Close, including on cancellation, to release the runner slot.
+// Home LAN returns metadata for the monitor's assigned stage. Shared-spool
+// and local encodes provide a read-only descriptor. Always acknowledge Close.
 type Output struct {
 	File   *os.File
 	SHA256 string

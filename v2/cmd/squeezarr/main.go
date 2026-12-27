@@ -126,7 +126,7 @@ func run(ctx context.Context) error {
 		defer health.Close()
 		runner := remote.RunnerConfig{
 			URL: c.RunnerURL, ID: c.WorkerID, Name: c.NodeName, Version: version, Token: c.RunnerToken, SpoolDir: c.SpoolDir,
-			Roots: c.Roots, Slots: c.RemoteSlots, AllowInsecure: c.AllowInsecure, Engine: tools, OnReady: ready.Store, Relay: c.HomeLAN,
+			Roots: c.Roots, Slots: c.RemoteSlots, AllowInsecure: c.AllowInsecure, Engine: tools, OnReady: ready.Store, HomeLAN: c.HomeLAN,
 		}
 		if c.HomeLAN && c.AllowInsecure {
 			runner.Transport = lanTransport()
@@ -160,12 +160,8 @@ func run(ctx context.Context) error {
 		return err
 	}
 	monitor := scheduler.New(db, c.Roots, tools, c.NodeName, version)
-	spool := c.SpoolDir
-	if c.HomeLAN {
-		spool = c.ScratchDir
-	}
 	pool, err := remote.NewPool(remote.PoolConfig{
-		Token: c.RunnerToken, Version: version, SpoolDir: spool, Roots: c.Roots, AllowInsecure: c.AllowInsecure, Relay: c.HomeLAN,
+		Token: c.RunnerToken, Version: version, SpoolDir: c.SpoolDir, Roots: c.Roots, AllowInsecure: c.AllowInsecure, HomeLAN: c.HomeLAN,
 		OnRegister: func(w remote.Worker) (bool, error) { return db.RegisterWorker(ctx, w.ID, w.Name, w.Version) },
 	})
 	if err != nil {

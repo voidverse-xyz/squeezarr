@@ -126,6 +126,11 @@ func (m *Monitor) transcode(ctx context.Context, t store.Task, r config.Root, ro
 			if !plan.DeleteOnReject {
 				return m.publish(ctx, t, r, plan, before, out, reason)
 			}
+			// A Home LAN file already exists on the share. The monitor must
+			// authenticate and journal it before the rejection can remove it.
+			if m.homeLAN && t.WorkerID != "local" {
+				return m.publish(ctx, t, r, plan, before, out, "")
+			}
 			return m.DB.Reject(ctx, t, reason, out.Bytes)
 		}
 		return err

@@ -21,7 +21,7 @@ func Run(ctx context.Context, cfg RunnerConfig) error {
 	return run(ctx, cfg, cfg.Engine, readOnly)
 }
 
-func run(ctx context.Context, cfg RunnerConfig, tools executor, isReadOnly func(*os.File) bool) error {
+func run(ctx context.Context, cfg RunnerConfig, tools executor, mountAllowed func(*os.File) bool) error {
 	if cfg.OnReady != nil {
 		cfg.OnReady(false)
 	}
@@ -39,10 +39,9 @@ func run(ctx context.Context, cfg RunnerConfig, tools executor, isReadOnly func(
 		!workerID(cfg.ID) || !label(cfg.Name) || cfg.Slots < 1 || cfg.Slots > maxSlots || !validURL(cfg.URL, cfg.AllowInsecure) {
 		return ErrConfig
 	}
-	if cfg.Relay {
-		// Older runner deployments may have writable source mounts. Only the
-		// authenticated relay flow accepts them; FFmpeg always gets O_RDONLY.
-		isReadOnly = nil
+	if cfg.HomeLAN {
+		// Only offer writable roots. Source handles stay read-only.
+		mountAllowed = writableMount
 	}
 	delay := time.Second
 	for ctx.Err() == nil {
@@ -50,9 +49,9 @@ func run(ctx context.Context, cfg RunnerConfig, tools executor, isReadOnly func(
 		if err != nil {
 			return err
 		}
-		h := hello{ID: cfg.ID, Name: cfg.Name, Version: cfg.Version, Slots: cfg.Slots, Capabilities: caps, Relay: cfg.Relay}
+		h := hello{ID: cfg.ID, Name: cfg.Name, Version: cfg.Version, Slots: cfg.Slots, Capabilities: caps, HomeLAN: cfg.HomeLAN}
 		for _, root := range cfg.Roots {
-			if _, err := markerProof(root, rand.Text(), isReadOnly); err == nil {
+			if _, err := markerProof(root, rand.Text(), mountAllowed); err == nil {
 				h.Roots = append(h.Roots, root.ID)
 			}
 		}
@@ -61,7 +60,7 @@ func run(ctx context.Context, cfg RunnerConfig, tools executor, isReadOnly func(
 				return ErrConfig
 			}
 			started := time.Now()
-			s := &runner{cfg: cfg, tools: tools, isReadOnly: isReadOnly, hello: h, transport: cfg.Transport}
+			s := &runner{cfg: cfg, tools: tools, mountAllowed: mountAllowed, hello: h, transport: cfg.Transport}
 			err = s.connect(ctx)
 			if errors.Is(err, ErrConfig) || errors.Is(err, ErrCleanup) {
 				return err
@@ -88,14 +87,14 @@ func validURL(raw string, allowInsecure bool) bool {
 
 type runner struct {
 	link
-	cfg        RunnerConfig
-	tools      executor
-	transport  http.RoundTripper
-	isReadOnly func(*os.File) bool
-	hello      hello
-	roots      []string
-	spool      *os.File
-	meter      meter
+	cfg          RunnerConfig
+	tools        executor
+	transport    http.RoundTripper
+	mountAllowed func(*os.File) bool
+	hello        hello
+	roots        []string
+	spool        *os.File
+	meter        meter
 }
 
 func (s *runner) connect(ctx context.Context) error {
@@ -105,7 +104,7 @@ func (s *runner) connect(ctx context.Context) error {
 	}
 	defer dir.Close()
 	s.spool = dir
-	if s.cfg.Relay && !privateDirectory(dir) {
+	if s.cfg.HomeLAN && !privateDirectory(dir) {
 		return ErrStorage
 	}
 	// The open directory pins both the mount and this worker's exclusive
@@ -115,7 +114,7 @@ func (s *runner) connect(ctx context.Context) error {
 	}
 	greeting, stop := context.WithTimeout(ctx, greetingTimeout)
 	defer stop()
-	// Never let redirects relay a bearer credential to a different endpoint.
+	// Never let redirects forward a bearer credential to a different endpoint.
 	client := &http.Client{
 		Transport:     s.transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -152,7 +151,7 @@ func (s *runner) prove(ctx context.Context) error {
 	}
 	s.session = msg.Session
 	request, err := decode[challenge](msg.Body)
-	if err != nil || request.Relay != s.cfg.Relay || !randomID.MatchString(request.Nonce) || len(request.Roots) == 0 || len(request.Roots) > len(s.hello.Roots) {
+	if err != nil || request.HomeLAN != s.cfg.HomeLAN || !randomID.MatchString(request.Nonce) || len(request.Roots) == 0 || len(request.Roots) > len(s.hello.Roots) {
 		return ErrProtocol
 	}
 	response := proof{Markers: make(map[string]string)}
@@ -161,7 +160,7 @@ func (s *runner) prove(ctx context.Context) error {
 		if !ok || !slices.Contains(s.hello.Roots, id) || response.Markers[id] != "" {
 			return ErrProtocol
 		}
-		value, err := markerProof(root, request.Nonce, s.isReadOnly)
+		value, err := markerProof(root, request.Nonce, s.mountAllowed)
 		if err != nil {
 			return err
 		}
@@ -203,15 +202,18 @@ func (s *runner) proveSpool(ctx context.Context, test *scratch, response proof) 
 	if _, err := test.writer.Write(nonce[:]); err != nil || test.seal() != nil {
 		return ErrStorage
 	}
-	response.SpoolHash = hashBytes(nonce[:])
-	if s.cfg.Relay {
-		// No shared mount in this mode. Prove local scratch can be sealed
-		// and read back, then relay the probe bytes for a monitor-side test.
-		response.RelayTest = make([]byte, len(nonce))
-		if _, err := io.ReadFull(test.reader, response.RelayTest); err != nil {
+	if s.cfg.HomeLAN {
+		var check [32]byte
+		if _, err := io.ReadFull(test.reader, check[:]); err != nil || check != nonce {
 			return ErrStorage
 		}
+		if err := s.send(ctx, "proof", response); err != nil {
+			return err
+		}
+		_, err := expect[struct{}](ctx, s.link, "confirm")
+		return err
 	}
+	response.SpoolHash = hashBytes(nonce[:])
 	if err := s.send(ctx, "proof", response); err != nil {
 		return err
 	}

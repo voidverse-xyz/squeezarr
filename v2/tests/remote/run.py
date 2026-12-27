@@ -106,18 +106,6 @@ class Lab:
         self.config = self.volume("config")
         self.spools = {role: self.volume(role) for role in ("worker1", "worker2")}
         self.original = generate(self.image, self.media, None if home else self.marker)
-        # Separate copies model clients that see the same enrolled bytes under
-        # different device and inode numbers, without using a real network share.
-        self.inputs = {}
-        if home:
-            for role in self.spools:
-                replica = self.volume(f"{role}-input")
-                docker(
-                    "run", "--rm", "--pull=never", "--network=none", *LIMITS,
-                    *mount(self.media, "/source", True), *mount(replica, "/data"),
-                    "--entrypoint", "cp", self.image, "/source/.squeezarr-root", "/source/fixture.mkv", "/data/",
-                )
-                self.inputs[role] = replica
         # Populate fresh named volumes at the non-root mount points owned by
         # the image before attaching them read-only below /spools.
         for spool in self.spools.values():
@@ -177,20 +165,18 @@ class Lab:
 
         options = []
         if self.home:
-            # A private, non-shared work directory on each participant.
-            # Even the monitor has no access to the workers' partial files.
+            # Only media is shared. A remote render must fit without monitor scratch.
             del env["SQUEEZARR_INSECURE_WORKERS"], env["SQUEEZARR_ROOT_MARKER"]
             if role == "monitor":
                 env["SQUEEZARR_HOME_LAN"] = "true"
                 mounts = {"/data": (self.media, True), "/config": (self.config, True)}
-                options.extend(["--tmpfs", "/scratch:rw,nosuid,nodev,size=512m,uid=1000,gid=1000,mode=0700"])
+                options.extend(["--tmpfs", "/scratch:rw,nosuid,nodev,size=1m,uid=1000,gid=1000,mode=0700"])
             else:
                 env = {
                     "HOST_IP": "monitor", "MONITOR_PORT": "3000", "NODE_NAME": role,
                     "SQUEEZARR_RUNNER_TOKEN": env["SQUEEZARR_RUNNER_TOKEN"],
                 }
-                # Exercise both the old writable mount and the recommended read-only one.
-                mounts = {"/data": (self.inputs[role], role == "worker1"), "/spool": (self.spools[role], True)}
+                mounts = {"/data": (self.media, True), "/spool": (self.spools[role], True)}
         for target, (volume, writable) in mounts.items():
             options.extend(mount(volume, target, not writable))
         alias = "denied" if invalid else role
@@ -339,7 +325,7 @@ class Lab:
         for container in (worker1, worker2):
             if self.home:
                 docker("exec", container, "/bin/sh", "-ec",
-                       "test -r /data/fixture.mkv && test -w /spool && test ! -e /config/squeezarr.db")
+                       "test -r /data/fixture.mkv && test -w /data && test -w /spool && test ! -e /config/squeezarr.db")
                 continue
             docker(
                 "exec", container, "/bin/sh", "-ec",
@@ -347,7 +333,7 @@ class Lab:
             )
         self.pristine()
         if self.home:
-            print("Legacy connection settings accepted. Invalid token rejected. No shared output mounts.", flush=True)
+            print("Legacy connection settings accepted. Invalid token rejected. Shared media, private worker spools and a 1 MiB monitor scratch limit.", flush=True)
         else:
             print("Rejected the invalid token. Both enrolled workers see read-only media.", flush=True)
 
@@ -407,7 +393,8 @@ class Lab:
             for container in (worker1, worker2):
                 digest = docker("exec", container, "sha256sum", "/data/fixture.mkv").split()[0]
                 require(digest == self.original, "Worker source changed")
-                docker("exec", container, "test", "!", "-e", "/data/fixture.hevc.mkv")
+                docker("exec", container, "test", "-s", "/data/fixture.hevc.mkv")
+                require(not docker("exec", container, "find", "/data", "-name", ".squeezarr-*.stage"), "Unsettled render stage")
                 objects = docker("exec", container, "find", "/spool", "-type", "f", "-print")
                 expected = f"/spool/{self.retained}" if self.retained and container == worker1 else ""
                 require(objects == expected, "Worker scratch cleanup mismatch")
@@ -438,7 +425,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--crash", action="store_true", help="kill the worker during encoding and verify recovery")
     parser.add_argument("--fallback", action="store_true", help="test hardware admission and opt-in software fallback")
-    parser.add_argument("--home", action="store_true", help="test v1 connection settings and private output relay")
+    parser.add_argument("--home", action="store_true", help="test home LAN delivery directly beside the source")
     parser.add_argument("--image", default=IMAGE, help="local image tag to test, never pulled")
     args = parser.parse_args()
     IMAGE = args.image

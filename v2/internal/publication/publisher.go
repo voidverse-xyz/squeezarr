@@ -23,8 +23,35 @@ func newID() string {
 // provide an independently established content digest. Verify local stages
 // via OpenStage. SMB requires verified scratch bytes before transfer.
 func (p Publisher) Prepare(ctx context.Context, req Request, encoded *os.File) (Journal, error) {
+	if encoded == nil {
+		return Journal{}, ErrInvalid
+	}
+	flags, err := unix.FcntlInt(encoded.Fd(), unix.F_GETFL, 0)
+	if err != nil || flags&unix.O_ACCMODE != unix.O_RDONLY || flags&unix.O_PATH != 0 {
+		return Journal{}, ErrInvalid
+	}
+	input, err := storage.Inspect(encoded)
+	if err != nil {
+		return Journal{}, err
+	}
+	if input.Identity == req.Identity {
+		return Journal{}, ErrInvalid
+	}
+	return p.prepare(ctx, req, newID(), input.Bytes, encoded)
+}
+
+// Adopt verifies an already delivered Home LAN render. Derive its name from
+// the monitor's own attempt, never from a path supplied by a result.
+func (p Publisher) Adopt(ctx context.Context, req Request, lease string, size int64) (Journal, error) {
+	if lease == "" || req.Verified != nil {
+		return Journal{}, ErrInvalid
+	}
+	return p.prepare(ctx, req, storage.RenderID(lease), size, nil)
+}
+
+func (p Publisher) prepare(ctx context.Context, req Request, id string, size int64, encoded *os.File) (Journal, error) {
 	j := Journal{
-		ID: newID(), RootID: p.Root.ID, Source: req.Source, Mode: req.Plan.OutputMode,
+		ID: id, RootID: p.Root.ID, Source: req.Source, Mode: req.Plan.OutputMode,
 		Extension: req.Plan.Extension, Prefix: req.Plan.Prefix, Suffix: req.Plan.Suffix,
 	}
 	j.Destination = j.target()
@@ -39,29 +66,17 @@ func (p Publisher) Prepare(ctx context.Context, req Request, encoded *os.File) (
 	if err := j.checkNames(); err != nil {
 		return j, err
 	}
-	if encoded == nil || req.Identity == "" || !validHex(req.SourceDigest, 32) || !validHex(req.OutputDigest, 32) ||
+	if size <= 0 || req.Identity == "" || !validHex(req.SourceDigest, 32) || !validHex(req.OutputDigest, 32) ||
 		p.Save == nil || p.Root.ID == "" {
 		return j, ErrInvalid
 	}
-	flags, err := unix.FcntlInt(encoded.Fd(), unix.F_GETFL, 0)
-	if err != nil || flags&unix.O_ACCMODE != unix.O_RDONLY || flags&unix.O_PATH != 0 {
-		return j, ErrInvalid
-	}
-	input, err := storage.Inspect(encoded)
-	if err != nil {
-		return j, err
-	}
-	if input.Bytes <= 0 || input.Identity == req.Identity {
-		return j, ErrInvalid
-	}
-	j.Output = Proof{Digest: req.OutputDigest, Bytes: input.Bytes}
-
+	j.Output = Proof{Digest: req.OutputDigest, Bytes: size}
 	d, err := openDirectory(p.Root, filepath.Dir(j.Source))
 	if err != nil {
 		return j, err
 	}
 	defer d.close()
-	if d.smb && (req.Verified == nil || req.Verified.Digest != req.OutputDigest || req.Verified.Bytes != input.Bytes) {
+	if d.smb && encoded != nil && (req.Verified == nil || req.Verified.Digest != req.OutputDigest || req.Verified.Bytes != size) {
 		return j, ErrInvalid
 	}
 	if err := d.lock(); err != nil {
@@ -79,6 +94,30 @@ func (p Publisher) Prepare(ctx context.Context, req Request, encoded *os.File) (
 			return j, err
 		}
 	} else if err := d.vacant(j.Backup); err != nil {
+		return j, err
+	}
+	if encoded == nil {
+		if d.smb {
+			if err := waitForClose(ctx); err != nil {
+				return j, err
+			}
+		}
+		stage, err := d.selectFile(ctx, j.Stage, j.Output, true, false)
+		if err != nil {
+			return j, err
+		}
+		defer stage.close()
+		if stage.proof.Identity == source.proof.Identity {
+			return j, ErrConflict
+		}
+		if err := d.fresh(); err != nil {
+			return j, err
+		}
+		if err := source.check(d, j.Source, false); err != nil {
+			return j, err
+		}
+		j.Output = stage.proof
+		err = p.record(ctx, &j, Staged)
 		return j, err
 	}
 	if err := d.vacant(j.Stage); err != nil {

@@ -1,4 +1,4 @@
-# One render node. The image must match the monitor. No shared output mount.
+# One render node. The image must match the monitor. Use the same enrolled library as the monitor.
 name: squeezarr-home-worker
 services:
     worker:
@@ -24,13 +24,13 @@ services:
             - type: bind
               source: ${SQUEEZARR_MOVIES_DIR:?select the enrolled movies directory}
               target: /data/movies
-              read_only: true
+              read_only: false
               bind:
                   create_host_path: false
             - type: bind
               source: ${SQUEEZARR_TV_DIR:?select the enrolled TV directory}
               target: /data/tv
-              read_only: true
+              read_only: false
               bind:
                   create_host_path: false
 

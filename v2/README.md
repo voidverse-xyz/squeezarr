@@ -23,7 +23,7 @@ For dashboard testing, the [browser suite](tests/browser/README.md) creates a te
 1. The monitor checks each enrolled root and its marker. A new catalog starts paused. A startup scan and requests for the same root coalesce.
 2. After resume, discovery batches eligible paths. The database excludes private files, tracked adjacent results and names touched by overlapping filesystem operations. A partial scan never proves a file disappeared.
 3. A probe records stream facts and the profile decisions for that generation. Changes to matching rules reconsider ignored files. Explicit requeue requires a current file revision and a fresh source check.
-4. The dispatcher checks the storage group, pause state, file ownership, worker session, codecs and scratch budget. An isolated FFmpeg process writes a private output. A lost worker has no right to publish.
+4. The dispatcher checks the storage group, pause state, file ownership, worker session, codecs and scratch budget. An isolated FFmpeg process writes a private output. In Home LAN mode the worker copies the finished render to one monitor-assigned hidden file beside the source. The monitor verifies and publishes it. A lost worker has no right to publish.
 5. The monitor rechecks the source, examines the staged output and enforces the plan and rejection rules. A journal records intent before filesystem changes. Adjacent outputs use collision-safe names. Controlled replacement adds a recoverable backup step.
 6. Uncertain evidence blocks the affected storage group for review. A verified rollback leaves the restored source stopped. Positive retention protects the displaced copy until the original deadline and successful cleanup.
 

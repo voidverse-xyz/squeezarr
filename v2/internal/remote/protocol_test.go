@@ -112,7 +112,7 @@ func (l *lab) instance(t *testing.T) *runner {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &runner{cfg: l.cfg, isReadOnly: mountedRO, tools: fakeTools{}, hello: hello{
+	return &runner{cfg: l.cfg, mountAllowed: mountedRO, tools: fakeTools{}, hello: hello{
 		ID: l.cfg.ID, Name: l.cfg.Name, Version: defaultVersion, Slots: l.cfg.Slots, Capabilities: cap, Roots: []string{"films"},
 	}}
 }
@@ -131,7 +131,7 @@ func TestEnrollmentRejectsWrongMountVersionAndCapabilities(t *testing.T) {
 		{"only audio", func(t *testing.T, l *lab, r *runner) {
 			r.hello.Capabilities.Encoders = []string{"aac"}
 		}},
-		{"writable source", func(t *testing.T, l *lab, r *runner) { r.isReadOnly = readOnly }},
+		{"writable source", func(t *testing.T, l *lab, r *runner) { r.mountAllowed = readOnly }},
 		{"writable monitor spool", func(t *testing.T, l *lab, r *runner) { l.pool.isReadOnly = readOnly }},
 		{"other spool", func(t *testing.T, l *lab, r *runner) { r.cfg.SpoolDir = t.TempDir() }},
 		{"other marker", func(t *testing.T, l *lab, r *runner) {

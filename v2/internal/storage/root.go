@@ -4,6 +4,7 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -218,6 +219,17 @@ func (r *Root) Source(path, identity string) (*os.File, error) {
 		return nil, ErrChanged
 	}
 	return f, nil
+}
+
+// A lease belongs to one durable attempt. Both peers can derive the same
+// private filename without exposing the lease itself in directory listings.
+func RenderID(lease string) string {
+	sum := sha256.Sum256([]byte("squeezarr-render:" + lease))
+	return fmt.Sprintf("%x", sum[:16])
+}
+
+func RenderPath(source, lease string) string {
+	return filepath.Join(filepath.Dir(source), ".squeezarr-"+RenderID(lease)+".stage")
 }
 
 // Exclude v1 scratch/backup names and the private v2 namespace even when

@@ -47,7 +47,7 @@ type Monitor struct {
 	mode          string
 	retentionDays int
 	scratch       string
-	relay         bool
+	homeLAN       bool
 	backoff       map[string]time.Time
 	checks        map[string]bool
 	interrupted   map[string]map[string]bool

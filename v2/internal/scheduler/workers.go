@@ -32,7 +32,7 @@ func (m *Monitor) Configure(c config.Config, pool *remote.Pool) {
 	m.pool = pool
 	m.local.Slots = c.LocalSlots
 	m.scratch = c.ScratchDir
-	m.relay = c.HomeLAN
+	m.homeLAN = c.HomeLAN
 }
 
 func (m *Monitor) inspectorReady() bool {
@@ -125,8 +125,6 @@ type capacity struct {
 	offer     store.Offer
 	slots     int
 	available int64
-	relay     bool
-	scratch   int64
 }
 
 // Count every claim, including ones still being inspected before handoff.
@@ -137,33 +135,18 @@ func (c capacity) maxSourceBytes(active map[string]*store.Task) int64 {
 		return 0
 	}
 	for _, task := range active {
-		sameWorker := task.WorkerID == c.offer.WorkerID
-		if !sameWorker && !c.relay {
+		if task.WorkerID != c.offer.WorkerID {
 			continue
 		}
 		limit, err := outputBudget(task.Bytes)
 		if err != nil {
 			return 0
 		}
-		// In relay mode every result, local or remote, occupies monitor
-		// scratch. Only a worker's own assignments occupy its slots and
-		// private spool. Bound the offer by the smaller remaining budget.
-		if c.relay {
-			if limit > c.scratch {
-				return 0
-			}
-			c.scratch -= limit
+		c.slots--
+		if c.slots <= 0 || limit > c.available {
+			return 0
 		}
-		if sameWorker {
-			c.slots--
-			if c.slots <= 0 || limit > c.available {
-				return 0
-			}
-			c.available -= limit
-		}
-	}
-	if c.relay {
-		c.available = min(c.available, c.scratch)
+		c.available -= limit
 	}
 	return sourceLimit(c.available)
 }
@@ -178,13 +161,10 @@ func (m *Monitor) capacity() []capacity {
 	var offers []capacity
 	useLocal := !local.Paused && local.Slots > 0 && !m.blocked("local")
 	var scratch int64
-	if useLocal || m.relay {
+	if useLocal {
 		available, err := freeSpace(m.scratch)
 		if err == nil && available >= freeReserve+minimumOutput {
 			scratch = available - freeReserve
-		}
-		if m.relay && scratch == 0 {
-			return nil
 		}
 	}
 	if useLocal && scratch > 0 {
@@ -194,7 +174,7 @@ func (m *Monitor) capacity() []capacity {
 		}
 		offers = append(offers, capacity{
 			offer: store.Offer{WorkerID: "local", Roots: ids, Encoders: local.Capabilities.Encoders},
-			slots: local.Slots, available: scratch, relay: m.relay, scratch: scratch,
+			slots: local.Slots, available: scratch,
 		})
 	}
 	if m.pool != nil {
@@ -204,7 +184,7 @@ func (m *Monitor) capacity() []capacity {
 			}
 			offers = append(offers, capacity{
 				offer: store.Offer{WorkerID: w.ID, Session: w.Session, Roots: w.Roots, Encoders: w.Capabilities.Encoders},
-				slots: w.Slots, available: w.AvailableBytes, relay: m.relay, scratch: scratch,
+				slots: w.Slots, available: w.AvailableBytes,
 			})
 		}
 	}

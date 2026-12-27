@@ -97,7 +97,7 @@ func (p *Pool) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	greeting, stop := context.WithTimeout(ctx, greetingTimeout)
 	defer stop()
 	h, err := expect[hello](greeting, s.link, "hello")
-	if err != nil || h.Relay != p.cfg.Relay || !h.valid(p.cfg.Version) || !p.register(s, h) {
+	if err != nil || h.HomeLAN != p.cfg.HomeLAN || !h.valid(p.cfg.Version) || !p.register(s, h) {
 		return
 	}
 	defer p.unregister(s)
@@ -129,7 +129,7 @@ func (p *Pool) unregister(s *peer) {
 }
 
 func (p *Pool) admit(ctx context.Context, s *peer, advertised []string) error {
-	request := challenge{Nonce: rand.Text(), Relay: p.cfg.Relay}
+	request := challenge{Nonce: rand.Text(), HomeLAN: p.cfg.HomeLAN}
 	expected := make(map[string]string)
 	for _, root := range p.cfg.Roots {
 		if !slices.Contains(advertised, root.ID) {
@@ -158,30 +158,28 @@ func (p *Pool) admit(ctx context.Context, s *peer, advertised []string) error {
 			return ErrStorage
 		}
 	}
-	var nonce [32]byte
-	if request.Relay {
-		if len(response.RelayTest) != len(nonce) {
+	if request.HomeLAN {
+		if response.SpoolHash != "" {
 			return ErrProtocol
 		}
-		err = p.testRelay(response.RelayTest, nonce[:])
+		if err := s.send(ctx, "confirm", struct{}{}); err != nil {
+			return err
+		}
 	} else {
-		// Read back the worker's independent random value through this
-		// worker's read-only spool mount to prove reciprocal visibility.
-		if response.RelayTest != nil {
-			return ErrProtocol
-		}
+		// Prove reciprocal visibility of this worker's shared spool.
+		var nonce [32]byte
 		f, openErr := p.openOutput(s.worker.ID, request.Nonce, int64(len(nonce)))
 		if openErr != nil {
 			return openErr
 		}
 		_, err = io.ReadFull(f, nonce[:])
 		f.Close()
-	}
-	if err != nil || hashBytes(nonce[:]) != response.SpoolHash {
-		return ErrStorage
-	}
-	if err := s.send(ctx, "confirm", nonce); err != nil {
-		return err
+		if err != nil || hashBytes(nonce[:]) != response.SpoolHash {
+			return ErrStorage
+		}
+		if err := s.send(ctx, "confirm", nonce); err != nil {
+			return err
+		}
 	}
 	sample, err := expect[Metrics](ctx, s.link, "ready")
 	if err != nil || !sample.valid() || sample.AvailableBytes <= 0 {
@@ -246,10 +244,6 @@ func (p *Pool) Eligible(rootID string, plan media.Plan) []Worker {
 }
 
 func (p *Pool) snapshot(rootID string, plan *media.Plan) []Worker {
-	var limit int64
-	if p.cfg.Relay {
-		limit = p.relayCapacity()
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	workers := make([]Worker, 0, len(p.peers))
@@ -258,12 +252,6 @@ func (p *Pool) snapshot(rootID string, plan *media.Plan) []Worker {
 			continue
 		}
 		w := s.worker.clone()
-		if p.cfg.Relay {
-			w.AvailableBytes = min(w.AvailableBytes, limit)
-			if plan != nil && w.AvailableBytes <= 0 {
-				continue
-			}
-		}
 		workers = append(workers, w)
 	}
 	slices.SortFunc(workers, func(a, b Worker) int { return cmp.Compare(a.ID, b.ID) })

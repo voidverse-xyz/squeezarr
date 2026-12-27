@@ -114,11 +114,7 @@ func (s *scratch) remove() error {
 	if s.writer != nil {
 		s.writer.Close()
 	}
-	return s.unlink()
-}
 
-// A relay receiver drops the name immediately and keeps both descriptors.
-func (s *scratch) unlink() error {
 	fd := int(s.dir.Fd())
 	var original, current unix.Stat_t
 	name := s.reader.Name()
@@ -156,14 +152,14 @@ func (p *Pool) openOutput(workerID, id string, size int64) (*os.File, error) {
 
 // Verify enrollment by actually reading the marker on each host. Only a
 // challenge-bound digest of its value is transmitted.
-func markerProof(root config.Root, nonce string, requireRO func(*os.File) bool) (string, error) {
-	if requireRO != nil {
+func markerProof(root config.Root, nonce string, mountAllowed func(*os.File) bool) (string, error) {
+	if mountAllowed != nil {
 		dir, err := directory(root.Path)
 		if err != nil {
 			return "", err
 		}
 		defer dir.Close()
-		if !requireRO(dir) {
+		if !mountAllowed(dir) {
 			return "", ErrStorage
 		}
 	}
@@ -184,6 +180,10 @@ func hashBytes(data []byte) string {
 // the caller's descriptor position unchanged and bounds a concurrently growing
 // input. A progress sample is emitted at most once per second.
 func hashFile(ctx context.Context, f *os.File, notify func(int64)) (string, int64, error) {
+	return copyDigest(ctx, f, io.Discard, notify)
+}
+
+func copyDigest(ctx context.Context, f *os.File, dst io.Writer, notify func(int64)) (string, int64, error) {
 	before, err := storage.Inspect(f)
 	if err != nil || before.Bytes <= 0 {
 		return "", 0, ErrStorage
@@ -199,6 +199,9 @@ func hashFile(ctx context.Context, f *os.File, notify func(int64)) (string, int6
 		}
 		read, err := reader.Read(buffer)
 		if read > 0 {
+			if nw, err := dst.Write(buffer[:read]); err != nil || nw != read {
+				return "", 0, ErrStorage
+			}
 			h.Write(buffer[:read])
 			n += int64(read)
 		}
