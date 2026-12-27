@@ -57,7 +57,7 @@ func (m *Monitor) publish(ctx context.Context, t store.Task, root config.Root, p
 			}
 			defer candidate.Close()
 		}
-		facts, err := m.verifyCandidate(ctx, candidate, plan, before, out.Bytes, out.SHA256)
+		facts, err := m.verifyCandidate(ctx, t, root, candidate, plan, before, out.Bytes, out.SHA256)
 		if err != nil {
 			return m.verificationFailure(ctx, t, root, facts, err)
 		}
@@ -71,6 +71,11 @@ func (m *Monitor) publish(ctx context.Context, t store.Task, root config.Root, p
 		OutputDigest: out.SHA256, Plan: plan, Retention: retention, Verified: session.Verified,
 	}
 	var j publication.Journal
+	if !delivered && smb {
+		if err := m.DB.Stage(ctx, t, store.Transferring); err != nil {
+			return err
+		}
+	}
 	if delivered {
 		j, err = publisher.Adopt(ctx, req, t.Lease, out.Bytes)
 	} else {
@@ -88,7 +93,7 @@ func (m *Monitor) publish(ctx context.Context, t store.Task, root config.Root, p
 		if err != nil {
 			return m.afterError(ctx, j.ID, err)
 		}
-		after, err := m.verifyCandidate(ctx, stage, plan, before, j.Output.Bytes, j.Output.Digest)
+		after, err := m.verifyCandidate(ctx, t, root, stage, plan, before, j.Output.Bytes, j.Output.Digest)
 		stage.Close()
 		if err != nil {
 			if ctx.Err() != nil {
@@ -110,17 +115,60 @@ func (m *Monitor) publish(ctx context.Context, t store.Task, root config.Root, p
 	return nil
 }
 
-func (m *Monitor) verifyCandidate(ctx context.Context, f *os.File, plan media.Plan, before media.Facts, size int64, digest string) (media.Facts, error) {
+func (m *Monitor) verifyCandidate(ctx context.Context, t store.Task, root config.Root, f *os.File, plan media.Plan, before media.Facts, size int64, digest string) (media.Facts, error) {
 	after, err := m.inspect(ctx, f, size, digest)
-	if err == nil {
-		err = media.Verify(plan, before, after)
+	if err != nil {
+		return media.Facts{Bytes: size}, err
 	}
-	return after, err
+	if err := media.Verify(plan, before, after); err != nil {
+		// Verify returns only internal, fixed reason codes.
+		return after, media.RejectReason(err.Error())
+	}
+	if err := m.DB.Current(ctx, t); err != nil {
+		return after, err
+	}
+	if err := m.DB.Stage(ctx, t, store.Quality); err != nil {
+		return after, err
+	}
+	select {
+	case m.verification <- struct{}{}:
+		defer func() { <-m.verification }()
+	case <-ctx.Done():
+		return after, ctx.Err()
+	}
+	enrolled, err := storage.Open(root)
+	if err != nil {
+		return after, storageFault{storage.Reason(err)}
+	}
+	defer enrolled.Close()
+	source, err := enrolled.Source(t.Path, t.Identity)
+	if err != nil {
+		return after, storageFault{storage.Reason(err)}
+	}
+	defer source.Close()
+	report, err := m.inspection.CompareVideo(ctx, source, f, plan, before, after)
+	if err == nil {
+		err = report.Check(plan.Verification)
+		report.Reason, _ = media.RejectedBy(err)
+	}
+	if err == nil || report.Reason != "" {
+		if saveErr := m.DB.RecordVerification(ctx, t, report); saveErr != nil {
+			return after, saveErr
+		}
+	}
+	if err != nil {
+		return after, err
+	}
+	return after, m.DB.Current(ctx, t)
 }
 
 func (m *Monitor) verificationFailure(ctx context.Context, t store.Task, root config.Root, after media.Facts, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	var fault storageFault
+	if errors.As(err, &fault) || errors.Is(err, store.ErrStale) || errors.Is(err, store.ErrHeld) {
+		return err
 	}
 	if errors.Is(err, engine.ErrStorage) || errors.Is(err, engine.ErrUnavailable) || errors.Is(err, engine.ErrIsolation) {
 		return err

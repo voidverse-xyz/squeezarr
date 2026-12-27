@@ -291,6 +291,20 @@ func (p *PublicationSession) claim(ctx context.Context, tx *sql.Tx, j publicatio
 		if p.Verified == nil || p.Verified.Digest != j.Output.Digest || p.Verified.Bytes != j.Output.Bytes {
 			return ErrConflict
 		}
+		var plan media.Plan
+		if json.Unmarshal([]byte(p.Task.Plan), &plan) != nil {
+			return ErrConflict
+		}
+		if plan.Verification != nil {
+			var raw []byte
+			if err := tx.QueryRowContext(ctx, "SELECT verification FROM attempts WHERE lease=? AND job_id=? AND finished_at=0", p.Task.Lease, p.Task.ID).Scan(&raw); err != nil {
+				return err
+			}
+			var report media.QualityReport
+			if json.Unmarshal(raw, &report) != nil || report.Check(plan.Verification) != nil {
+				return ErrConflict
+			}
+		}
 		if j.Mode == media.Adjacent {
 			if err := p.reserve(tx, j); err != nil {
 				return err

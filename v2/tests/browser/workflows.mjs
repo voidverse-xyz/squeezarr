@@ -234,6 +234,7 @@ export async function singleFile(lab) {
     }
     await layout(page);
     await lab.capture("details");
+    await testDialog(page, details);
     for (let index = 0; index < 2; index++) {
         const action = details.getByRole("button", { name: /^(Stop|Requeue)$/ });
         await action.click();
@@ -248,6 +249,82 @@ export async function singleFile(lab) {
     }
     await expand.click();
     await details.waitFor({ state: "hidden" });
+}
+
+// Publication remains disabled in the lab. Simulate only the displayed GPU
+// and intercept the trial before it reaches the command allowlist or monitor.
+async function testDialog(page, details) {
+    const start = button(details, "Test this file");
+    await start.waitFor();
+    check(await start.isDisabled(), "A test was enabled with publishing disabled.");
+    const system = "http://127.0.0.1:5000/api/v2/system";
+    const trial = /^http:\/\/127\.0\.0\.1:5000\/api\/v2\/files\/[a-zA-Z0-9_-]+\/test$/;
+    const device = {
+        id: "simulated",
+        vendor: "AMD",
+        limit: 1,
+        formats: [{ encoder: "hevc_vaapi", backend: "vaapi", bitDepth: 8, pixelFormat: "yuv420p" }],
+    };
+    const requests = [];
+    await page.route(trial, (route) => {
+        requests.push(route.request());
+        return route.fulfill({
+            status: 202,
+            json: { success: true, output: "test_requested", data: { jobId: "trial" } },
+        });
+    });
+    // Take a snapshot before interception. A refresh after the trial can
+    // otherwise outlive unroute while an asynchronous route.fetch is pending.
+    const snapshot = page.waitForResponse(system);
+    await button(page, "Refresh").click();
+    const json = await (await snapshot).json();
+    check(json.data.paused && json.data.publication === "disabled", "Unexpected trial fixture.");
+    json.data.publication = "adjacent";
+    const local = json.data.workers[0];
+    Object.assign(local, { slots: 1, status: "idle", busy: 0, paused: false });
+    local.capabilities.devices = [device];
+    await page.route(system, (route) => {
+        if (route.request().method() !== "GET") return route.fallback();
+        return route.fulfill({ json });
+    });
+    try {
+        await button(page, "Refresh").click();
+        await start.click();
+        const modal = dialog(page, "Test this file");
+        const profiles = modal.getByRole("combobox", { name: "Profile", exact: true });
+        await profiles.waitFor();
+        check(
+            (await profiles.locator('option[value="template/balanced-hevc"]').count()) === 1,
+            "Balanced trial template missing.",
+        );
+        await profiles.selectOption("template/balanced-hevc");
+        await modal.getByRole("combobox", { name: "Worker and encoder", exact: true }).selectOption("local/simulated");
+        const qp = modal.getByLabel("VA-API QP");
+        check((await qp.inputValue()) === "26", "Trial did not inherit the balanced QP.");
+        await qp.fill("27");
+        await layout(page);
+        await command(page, /^files\/[^/]+\/test$/, () => button(modal, "Start test").click(), 202);
+        await modal.waitFor({ state: "hidden" });
+        check(requests.length === 1, "Trial was replayed.");
+        const request = requests[0];
+        const payload = request.postDataJSON();
+        check(
+            request.method() === "POST" &&
+                /^"[0-9]+"$/.test(request.headers()["if-match"]) &&
+                payload.profileId === "balanced-hevc" &&
+                payload.template &&
+                payload.workerId === "local" &&
+                payload.deviceId === device.id &&
+                payload.quality?.vaapiQp === 27 &&
+                !("replace" in payload),
+            "Wrong trial request.",
+        );
+    } finally {
+        await page.unroute(system);
+        await page.unroute(trial);
+    }
+    await button(page, "Refresh").click();
+    await details.getByText(/Pause processing and wait/).waitFor();
 }
 
 export async function batch(lab) {
@@ -272,6 +349,26 @@ export async function batch(lab) {
 export async function profile(lab) {
     const page = lab.page;
     await navigate(page, "Profiles");
+    const balanced = page.locator(".templates > div").filter({ hasText: "Balanced HEVC" });
+    await button(balanced, "Use template").click();
+    const editor = dialog(page, "Create profile");
+    for (const [field, expected] of Object.entries({
+        codec: "hevc",
+        bitDepth: "8",
+        vaapiQp: "26",
+        minSSIM: "0.94",
+        minSampleSSIM: "0.88",
+        minSavingsPercent: "25",
+    })) {
+        check(
+            (await editor.locator('[name="' + field + '"]').inputValue()) === expected,
+            "Incorrect balanced " + field,
+        );
+    }
+    check(await editor.locator('[name="requireBT709"]').isChecked(), "Missing BT.709 requirement.");
+    await editor.getByLabel("VA-API QP").fill("27");
+    await layout(page);
+    await button(editor, "Cancel").click();
     const name = "Browser fixture " + crypto.randomUUID();
     const edited = name + " edited";
     const card = page.locator("article.profile").filter({ hasText: name });
@@ -302,12 +399,20 @@ export async function profile(lab) {
     await update.locator('select[name="acceleration"]').selectOption("preferred");
     await update.locator('select[name="codec"]').selectOption("hevc");
     await update.locator('select[name="bitDepth"]').selectOption("10");
+    await update.getByLabel("VA-API QP").fill("27");
+    await update.locator('[name="ssim"]').check();
+    await update.locator('[name="minSSIM"]').fill("0.91");
     await command(page, "settings", () => button(update, "Save changes").click());
     await card.getByText(edited, { exact: true }).waitFor();
     await card.getByText("Prefer hardware with CPU fallback").waitFor();
     await button(card, "Edit profile").click();
-    check((await update.locator('select[name="acceleration"]').inputValue()) === "preferred", "Lost acceleration policy.");
+    check(
+        (await update.locator('select[name="acceleration"]').inputValue()) === "preferred",
+        "Lost acceleration policy.",
+    );
     check((await update.locator('select[name="bitDepth"]').inputValue()) === "10", "Lost 10-bit selection.");
+    check((await update.getByLabel("VA-API QP").inputValue()) === "27", "Lost QP.");
+    check((await update.locator('[name="minSSIM"]').inputValue()) === "0.91", "Lost SSIM threshold.");
     await button(update, "Cancel").click();
     await button(card, "Delete " + edited).click();
     const remove = dialog(page, "Delete this profile?");

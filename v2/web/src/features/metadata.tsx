@@ -1,3 +1,4 @@
+import { encodingFields, QualityResults } from "@/features/quality";
 import type { Attempt, Decision, Facts, FileDetails, Profile } from "@/api/contracts";
 import { Badge, Details } from "@/components/ui";
 import { reason, translated, useLanguage } from "@/hooks/language";
@@ -69,24 +70,13 @@ export function AttemptRows({ items, showJob = false }: { items: Attempt[]; show
             <Details
                 fields={[
                     ...(showJob ? [[t.job, item.jobId] as [string, string]] : []),
-                    [t.assigned, item.workerId || "—"],
-                    ...(item.encoder ? [[t.encoder, item.encoder] as [string, string]] : []),
-                    ...(item.backend
-                        ? [
-                              [
-                                  t.backend,
-                                  item.backend === "cpu"
-                                      ? t.cpu
-                                      : (translated(t.profile.backends, item.backend) ?? item.backend),
-                              ] as [string, string],
-                          ]
-                        : []),
-                    ...(item.gpuId ? [[t.gpu, item.gpuId] as [string, string]] : []),
+                    ...encodingFields(t, item),
                     [t.started, formatDate(item.startedAt, locale)],
                     [t.finished, formatDate(item.finishedAt, locale)],
                     [t.elapsed, formatElapsed(item.startedAt, item.finishedAt)],
                 ]}
             />
+            <QualityResults attempt={item} />
             {item.reason && <p>{reason(t, item.reason)}</p>}
         </article>
     ));

@@ -36,7 +36,7 @@ func Launch() int {
 	}
 	tool := os.Args[2]
 	count, err := strconv.Atoi(os.Args[3])
-	if err != nil || count < 0 || count > 2 {
+	if err != nil || count < 0 || count > 3 {
 		return execFailure
 	}
 	limit, err := strconv.ParseUint(os.Args[4], 10, 63)
@@ -164,6 +164,12 @@ func restrictFiles(tool string, files int, selected *selectedGPU) error {
 	if files >= 1 {
 		if err := allowFile(rules, sourceFD, read); err != nil {
 			return fmt.Errorf("read source: %w", err)
+		}
+	}
+	if files == 3 {
+		// A comparison has two read-only inputs and an anonymous stats pipe.
+		if err := allowFile(rules, scratchFD, read); err != nil {
+			return err
 		}
 	}
 	if files == 2 {

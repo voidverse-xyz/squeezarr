@@ -4,6 +4,8 @@ A self-hosted media catalog and transcoding queue. One monitor serves the dashbo
 
 **Development build for isolated testing.** The original application at the repository root remains runnable. Use a separate catalog and synthetic media. Follow the [home LAN guide](docs/home-lan.md) for the existing address, worker settings and split movie/TV mounts. Keep v1 stopped when reusing its port. Do not use this build on a live library. See the [parity register](docs/parity.md) for release blockers.
 
+See [Balanced HEVC — Compatibility & Quality](docs/balanced-hevc.md) for the paused single-file comparison, monitor verification gates, migration and Jellyfin playback checks.
+
 ## Try a disposable encode
 
 Run these commands from the directory containing this README. They require Linux, Docker with BuildKit and Compose v2, Python 3, and a kernel that supports the sandbox and file operations described in the [operations guide](docs/operations.md). The lab needs a local Docker engine. Leave several GiB free for image layers, compilation and fixtures.

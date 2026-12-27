@@ -2,6 +2,8 @@
 
 See the [synthetic verification record](validation.md) for the latest results. Run from the v2 directory on an isolated Linux Docker engine. Use a dedicated local image tag and synthetic fixtures only. Never provide production environment files, media, catalog paths, ports or credentials. Run the stages in sequence on small hosts. Allow several GiB of free disk for image layers and compiler caches. The longer Python labs stop below 1,280 MiB of free space on the host root filesystem.
 
+See [Balanced HEVC — Compatibility & Quality](balanced-hevc.md) for the paused single-file comparison, monitor verification gates, migration and Jellyfin playback checks.
+
 ## 1. Build and check
 
 ```sh
@@ -20,7 +22,7 @@ docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
 
 The regular suite simulates different vendors and GPU limits. It exercises sandbox policy in disposable children, CPU output and fallback with synthetic media, and scheduler and worker rejection of incompatible devices. Simulation cannot establish driver compatibility.
 
-For a physical DRM worker, set the [render node and numeric group](operations.md#hardware-encoding). Run the checks image with only the devices intended for this worker. Add `-e SQUEEZARR_TEST_AMD=1` on the previously verified AMD target to require H.264 and both HEVC depths and check device isolation.
+For a physical DRM worker, set the [render node and numeric group](operations.md#hardware-encoding). Run the checks image with only the devices intended for this worker. Add `-e SQUEEZARR_TEST_AMD=1` on the previously verified AMD target to require H.264 and both HEVC depths and check device isolation. This also runs the 1080p balanced fixture at QP 26 and 27 on each mapped AMD GPU, requiring the requested device, quality, geometry, audio, metadata and savings checks.
 
 ```sh
 docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \

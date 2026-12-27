@@ -88,23 +88,29 @@ func ValidFormat(f Format) bool {
 // VideoFlags is shared by startup trials and universal jobs. Each backend
 // has its own quality control and scale.
 func VideoFlags(encoder string, depth int) []string {
+	return qualityFlags(encoder, depth, nil)
+}
+func qualityFlags(encoder string, depth int, quality *EncoderQuality) []string {
+	if quality == nil {
+		quality = &EncoderQuality{}
+	}
 	args := []string{"-c:v", encoder, "-pix_fmt:v", pixelFormat(depth)}
 	switch Backend(encoder) {
 	case "vaapi":
 		if oneOf(Codec(encoder), "vp9", "av1") {
 			return append(args, "-global_quality:v", "80")
 		}
-		return append(args, "-qp", "24")
+		return append(args, "-qp", qualityValue(quality.VAAPIQP, 24))
 	case "qsv":
-		return append(args, "-global_quality:v", "23")
+		return append(args, "-global_quality:v", qualityValue(quality.QSVQuality, 23))
 	case "nvenc":
-		return append(args, "-preset:v", "p5", "-cq:v", "25", "-b:v", "0")
+		return append(args, "-preset:v", "p5", "-cq:v", qualityValue(quality.NVENCCQ, 25), "-b:v", "0")
 	}
 	switch encoder {
 	case "libx264":
-		return append(args, "-crf", "20", "-preset", "medium")
+		return append(args, "-crf", qualityValue(quality.X264CRF, 20), "-preset", "medium")
 	case "libx265":
-		return append(args, "-crf", "22", "-preset", "medium", "-x265-params", "pools=none:frame-threads=1")
+		return append(args, "-crf", qualityValue(quality.X265CRF, 22), "-preset", "medium", "-x265-params", "pools=none:frame-threads=1")
 	case "libsvtav1":
 		return append(args, "-crf", "30", "-preset", "8", "-svtav1-params", "lp=1")
 	case "libaom-av1":

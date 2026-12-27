@@ -2,6 +2,17 @@
 
 Follow the [test guide](testing.md) to repeat the checks. All encoding, replacement, rollback and migration exercises used generated data.
 
+## Balanced HEVC staging evidence
+
+The [balanced profile guide](balanced-hevc.md) covers the failure analysis, limitations and physical trial. The following measurements come from synthetic fixtures on Linux amd64 with FFmpeg 8.1.2. They calibrate initial regression gates and cannot predict hardware quality or client playback.
+
+- A three-second 1920 × 1080 H.264 High 23.976 fps BT.709 fixture with E-AC-3 5.1, subtitle, attachment and chapter passed the balanced checks using an explicit x265 CRF 22 software substitute. Size fell from 4,316,278 to 3,162,353 bytes (26.7%). Mean SSIM was 0.99760 and the weakest interval scored 0.99745.
+- At 320 × 180 the detailed pattern scored 0.99669, a fade 0.99241, static bars 0.99961 and matching black 1.00000. A heavily degraded CRF 51 sample scored 0.82436 and failed. Substituted black and frozen output failed independent checks. A simulated two-hour timeline retained a two-second bad interval despite a mean above 0.99.
+- The provisional 0.94 mean separates these good fixtures from the degraded one and is above the reported 0.9333 diagnostic sample. That earlier measurement compensated for wrong geometry and used different sampling. It cannot serve as a directly comparable baseline. The separate 0.88 short-window floor provides headroom for difficult scenes while catching severe localized loss. Review film grain, low light and fast motion before adopting either threshold.
+- Synthetic HEVC configuration and in-band SPS conflicts were rejected. Valid fractional-rate and variable-cadence Main and Main 10 fixtures passed at 1080p, with additional 720p, 1440p, 2160p and 854 × 478 coverage. The HLS test concatenates an hvc1 initialization fragment and the short synthetic media segment, then repeats the decoder and SPS checks. This does not exercise Jellyfin or Safari.
+- The single-file test ran against an isolated paused catalog, preserved the original, recorded an override, and required a separate replacement command before seven-day retention and rollback. Chromium exercised simulated AMD device selection and request data. Hardware-specific results and television playback still need physical testing.
+- The Home LAN crash lab selected a CPU fallback explicitly, verified all 480 HEVC 10-bit frames, and checked CRF and reference evidence in history. The shared-spool crash lab also preserved the original. On this host, two pre-existing worker ledger tests fail on Docker overlay scratch. The remote race suite passes with a private tmpfs scratch directory. Test the actual worker spool filesystem separately.
+
 ## SMB publication
 
 The [SMB checks](testing.md#optional-smb-integration-checks) ran in an isolated directory on a mounted SMB 3.1.1 share with strict caching. They covered adjacent output, automatic and manual replacement, rollback, retention, policy rejection, modified input, corrupt staged data, a late collision, partial transfer and a lost acknowledgment. The release binary independently encoded a 75-frame sample, replaced it through the API and restored the original SHA-256 with the file stopped.

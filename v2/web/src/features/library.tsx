@@ -17,7 +17,7 @@ function resolution(file: api.MediaFile) {
 
 export function Library({ disabled, system }: { disabled: boolean; system: api.System }) {
     const { t, locale } = useLanguage();
-    const { data: settings } = useQuery("settings", api.settings);
+    const { data: settings, stale: settingsStale } = useQuery("settings", api.settings);
     const profiles = settings?.transcodeSettings;
 
     return (
@@ -91,6 +91,7 @@ export function Library({ disabled, system }: { disabled: boolean; system: api.S
                     system={system}
                     file={file}
                     profiles={profiles}
+                    settings={settingsStale ? undefined : settings}
                     disabled={disabled || stale}
                 />
             )}
@@ -118,7 +119,9 @@ export function Jobs({ system, disabled }: { system: api.System; disabled: boole
             ]}
             searchLabel={t.searchJobs}
             empty={{ title: t.noJobs, hint: t.noJobsHint, icon: ListVideo }}
-            describe={(job) => (job.manual ? t.manualJob : t.jobs[job.kind]) + " " + (job.path || job.rootId)}
+            describe={(job) =>
+                (job.test ? t.testJob : job.manual ? t.manualJob : t.jobs[job.kind]) + " " + (job.path || job.rootId)
+            }
             columns={[
                 {
                     label: t.job,
@@ -127,7 +130,7 @@ export function Jobs({ system, disabled }: { system: api.System; disabled: boole
                         <div className="record-name">
                             <ListVideo aria-hidden size={18} />
                             <div>
-                                <strong>{job.manual ? t.manualJob : t.jobs[job.kind]}</strong>
+                                <strong>{job.test ? t.testJob : job.manual ? t.manualJob : t.jobs[job.kind]}</strong>
                                 <span title={job.path}>{fileName(job.path) || job.rootId}</span>
                             </div>
                         </div>

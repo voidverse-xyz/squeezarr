@@ -300,6 +300,7 @@ func TestProjectionFields(t *testing.T) {
 	schemas := load(t).Components.Schemas
 	projections := map[string][]string{
 		"engine/capabilities.go": {"Capabilities"},
+		"media/quality.go":       {"Verification", "EncoderQuality", "QualityReport", "QualitySample"},
 		"media/acceleration.go":  {"Acceleration"},
 		"media/hardware.go":      {"Format", "Device", "Telemetry"},
 		"media/match.go":         {"Decision"},

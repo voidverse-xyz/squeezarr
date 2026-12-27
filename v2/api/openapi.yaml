@@ -738,6 +738,39 @@
         }
       }
     },
+    "/files/{id}/test": {
+      "post": {
+        "tags": ["Maintenance"],
+        "operationId": "testEncode",
+        "summary": "Test a single profile on a selected worker while paused",
+        "description": "Requires a paused, idle queue and current file revision. Publishes a verified adjacent comparison only. Replacement needs a separate command.",
+        "parameters": [
+          {"$ref": "#/components/parameters/Id"},
+          {"$ref": "#/components/parameters/CommandKey"},
+          {"$ref": "#/components/parameters/Revision"}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TestRequest"}}}
+        },
+        "responses": {
+          "202": {
+            "description": "Request accepted. Follow the returned job ID or IDs in /jobs.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TestRequestedResponse"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"$ref": "#/components/responses/TooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {"$ref": "#/components/responses/InvalidPolicy"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
     "/results/{id}/replace": {
       "post": {
         "tags": ["Maintenance"],
@@ -1298,7 +1331,7 @@
                     "output": {
                       "type": "string",
                       "enum": [
-                        "status_conflict", "settings_conflict", "storage_held", "operation_unsettled", "review_only",
+                        "status_conflict", "settings_conflict", "storage_held", "operation_unsettled", "test_unavailable", "review_only",
                         "command_pending"
                       ]
                     }
@@ -1426,6 +1459,7 @@
             "schema": {
               "oneOf": [
                 {"$ref": "#/components/schemas/ScanRequestedResponse"},
+                {"$ref": "#/components/schemas/TestRequestedResponse"},
                 {"$ref": "#/components/schemas/ReplacementRequestedResponse"}
               ]
             }
@@ -1452,7 +1486,7 @@
             "type": "string",
             "enum": [
               "invalid_request", "invalid_idempotency_key", "unauthorized", "invalid_password", "origin_denied",
-              "not_found", "status_conflict", "settings_conflict", "storage_held", "operation_unsettled",
+              "not_found", "status_conflict", "settings_conflict", "storage_held", "operation_unsettled", "test_unavailable",
               "body_too_large", "json_required", "invalid_settings", "invalid_profile", "too_many_attempts",
               "internal_error", "not_ready", "request_timeout", "review_only", "command_pending"
             ]
@@ -1593,12 +1627,65 @@
           "memoryLimitBytes": {"$ref": "#/components/schemas/Bytes"}
         }
       },
+      "TestRequest": {
+        "type": "object",
+        "required": ["profileId", "workerId", "deviceId"],
+        "additionalProperties": false,
+        "properties": {
+          "profileId": {"type": "string"},
+          "workerId": {"$ref": "#/components/schemas/Identifier"},
+          "deviceId": {"type": "string", "description": "Exact worker GPU ID or empty for CPU."},
+          "template": {"type": "boolean"},
+          "quality": {"$ref": "#/components/schemas/EncoderQuality", "description": "One matching control for this trial only."}
+        }
+      },
+      "EncoderQuality": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "vaapiQp": {"type": "integer", "minimum": 1, "maximum": 51},
+          "nvencCq": {"type": "integer", "minimum": 1, "maximum": 51},
+          "qsvQuality": {"type": "integer", "minimum": 1, "maximum": 51},
+          "x264Crf": {"type": "integer", "minimum": 0, "maximum": 51},
+          "x265Crf": {"type": "integer", "minimum": 0, "maximum": 51}
+        }
+      },
+      "Verification": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["minSSIM", "minSampleSSIM"],
+        "properties": {
+          "minSSIM": {"type": "number", "minimum": 0, "maximum": 1},
+          "minSampleSSIM": {"type": "number", "minimum": 0, "maximum": 1}
+        }
+      },
+      "QualitySample": {
+        "type": "object",
+        "required": ["streamIndex", "timeMs", "ssim", "frames"],
+        "properties": {
+          "streamIndex": {"type": "integer"},
+          "timeMs": {"type": "integer"},
+          "ssim": {"type": "number", "minimum": -1, "maximum": 1},
+          "frames": {"type": "integer", "minimum": 1}
+        }
+      },
+      "QualityReport": {
+        "type": "object",
+        "required": ["meanSSIM", "worstSSIM", "samples"],
+        "properties": {
+          "meanSSIM": {"type": "number"},
+          "worstSSIM": {"type": "number"},
+          "reason": {"type": "string"},
+          "samples": {"type": "array", "items": {"$ref": "#/components/schemas/QualitySample"}}
+        }
+      },
       "Acceleration": {
         "type": "object",
         "additionalProperties": false,
         "description": "Omit for custom flags. Auto allows GPU or CPU. Preferred explicitly permits CPU fallback. Backend and device are hardware-only.",
         "required": ["codec", "bitDepth", "mode"],
         "properties": {
+          "quality": {"$ref": "#/components/schemas/EncoderQuality"},
           "codec": {"type": "string", "enum": ["h264", "hevc", "av1", "vp9"]},
           "bitDepth": {"type": "integer", "oneOf": [{"const": 8}, {"const": 10}]},
           "mode": {"type": "string", "enum": ["auto", "hardware", "preferred", "cpu", "backend", "device"]},
@@ -1798,6 +1885,8 @@
             "description": "Require confirmed SDR H.264 streams. Unknown or conflicting metadata cannot satisfy this condition."
           },
           "flags": {"$ref": "#/components/schemas/Flags"},
+          "verification": {"$ref": "#/components/schemas/Verification"},
+          "requireBT709": {"type": "boolean"},
           "acceleration": {"$ref": "#/components/schemas/Acceleration"},
           "fallbackFlags": {"$ref": "#/components/schemas/Flags"},
           "outputMode": {"type": "string", "enum": ["adjacent", "overwrite"]},
@@ -1990,7 +2079,7 @@
           "id", "rootId", "kind", "manual", "path", "status", "reason", "createdAt", "startedAt", "finishedAt",
           "attempts", "progress", "workerId", "profileId", "profileName", "codec", "width", "height", "durationMs",
           "bytes", "outputMode", "fps", "speed", "etaSeconds", "revision", "priority", "dueAt", "canPrioritize",
-          "stage"
+          "stage", "test"
         ],
         "properties": {
           "id": {"$ref": "#/components/schemas/Identifier"},
@@ -2039,16 +2128,17 @@
             "type": "boolean",
             "description": "Only eligible pending and waiting transcodes may change priority. Review-only monitors reject all writes."
           },
+          "test": {"type": "boolean"},
           "stage": {
             "type": "string",
-            "enum": ["", "inspecting", "encoding", "verifying", "publishing"],
+            "enum": ["", "inspecting", "encoding", "transferring", "verifying", "quality", "publishing"],
             "description": "Current processing step. Empty when no stage is reported."
           }
         }
       },
       "Attempt": {
         "type": "object",
-        "required": ["id", "jobId", "workerId", "startedAt", "finishedAt", "outcome", "reason", "fallback"],
+        "required": ["id", "jobId", "workerId", "startedAt", "finishedAt", "outcome", "reason", "fallback", "qualityValue"],
         "properties": {
           "id": {"$ref": "#/components/schemas/Identifier"},
           "jobId": {"$ref": "#/components/schemas/Identifier"},
@@ -2057,6 +2147,9 @@
           "finishedAt": {"$ref": "#/components/schemas/Timestamp"},
           "outcome": {"type": "string"},
           "reason": {"$ref": "#/components/schemas/Reason"},
+          "qualityControl": {"type": "string"},
+          "qualityValue": {"type": "number"},
+          "verification": {"$ref": "#/components/schemas/QualityReport"},
           "gpuId": {"type": "string"},
           "backend": {"type": "string"},
           "encoder": {"type": "string"},
@@ -2105,6 +2198,7 @@
         ],
         "properties": {
           "id": {"$ref": "#/components/schemas/Identifier"},
+          "jobId": {"type": "string"},
           "profileId": {"type": "string"},
           "status": {
             "type": "string",
@@ -2361,6 +2455,18 @@
             "properties": {
               "output": {"type": "string", "const": "scan_requested"},
               "data": {"$ref": "#/components/schemas/ScanRequest"}
+            }
+          }
+        ]
+      },
+      "TestRequestedResponse": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Success"},
+          {
+            "type": "object",
+            "properties": {
+              "output": {"type": "string", "const": "test_requested"},
+              "data": {"$ref": "#/components/schemas/Replacement"}
             }
           }
         ]

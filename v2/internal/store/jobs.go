@@ -38,6 +38,7 @@ type Task struct {
 	WorkerSession string
 	DeviceID      string
 	ManualResult  string
+	TestProfile   *media.Profile
 	DurationMS    int64
 	Fallback      bool
 }
@@ -115,7 +116,7 @@ const claimable = `   FROM jobs j JOIN roots r ON r.id=j.root_id CROSS JOIN sett
    LEFT JOIN files f ON f.id=j.file_id
    WHERE j.kind=? AND j.finished_at=0 AND j.status IN ('pending','waiting') AND j.due_at<=?
    AND (j.kind='scan' OR NOT EXISTS (SELECT 1 FROM workers w WHERE w.id=? AND w.paused))
-   AND j.manual_result='' AND s.paused=0 AND ` + readyRoot + `
+   AND j.manual_result='' AND j.test_state='' AND s.paused=0 AND ` + readyRoot + `
    AND (j.file_id IS NULL OR (f.removed_at=0 AND f.generation=j.generation AND f.status IN ('pending','queued')
       AND NOT EXISTS(SELECT 1 FROM publications p WHERE p.file_id=j.file_id AND p.settled_at=0)
       AND NOT EXISTS(SELECT 1 FROM removals d WHERE d.file_id=j.file_id AND d.settled_at=0)
@@ -192,13 +193,14 @@ func checkOwner(ctx context.Context, q queryer, t Task, beforeSend bool) error {
 	var epoch, admission int64
 	var ready, paused, current bool
 	err := q.QueryRowContext(ctx, `SELECT r.epoch,s.admission,j.profile_revision=s.revision,
-   (s.paused OR (j.kind!='scan' AND EXISTS(SELECT 1 FROM workers w WHERE w.id=j.worker_id AND w.paused))),(`+readyRoot+`)
+   ((s.paused!=(j.test_state='active')) OR (j.kind!='scan' AND EXISTS(SELECT 1 FROM workers w WHERE w.id=j.worker_id AND w.paused))),(`+readyRoot+`)
    FROM jobs j JOIN roots r ON r.id=j.root_id CROSS JOIN settings s
-   WHERE j.id=? AND j.lease=? AND j.status='running' AND j.root_id=?
+   WHERE j.id=? AND j.lease=? AND j.status='running' AND j.root_id=? AND (j.test_state='active')=?
+    AND (j.test_state='' OR (j.plan=? AND s.paused AND s.admission=?))
     AND coalesce(j.file_id,'')=? AND j.generation=? AND j.worker_id=? AND j.kind=?
     AND (j.file_id IS NULL OR EXISTS(SELECT 1 FROM files f WHERE f.id=j.file_id
       AND f.generation=j.generation AND f.identity=? AND f.path=?))`,
-		t.ID, t.Lease, t.RootID, t.FileID, t.Generation, t.WorkerID, t.Kind, t.Identity, t.Path).Scan(&epoch, &admission, &current, &paused, &ready)
+		t.ID, t.Lease, t.RootID, t.TestProfile != nil, t.Plan, t.Admission, t.FileID, t.Generation, t.WorkerID, t.Kind, t.Identity, t.Path).Scan(&epoch, &admission, &current, &paused, &ready)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrStale
 	}

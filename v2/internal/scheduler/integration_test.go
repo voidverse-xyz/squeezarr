@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -42,7 +43,7 @@ func TestRealProcessing(t *testing.T) {
 	if os.Getenv("SQUEEZARR_TEST_MEDIA") != "1" {
 		t.Skip("opt in inside isolated FFmpeg image")
 	}
-	for _, scenario := range []string{"adjacent", "auto", "preferred", "rollback", "replace", "rejection", "retained"} {
+	for _, scenario := range []string{"adjacent", "auto", "preferred", "rollback", "replace", "rejection", "retained", "low_quality", "missing_proof", "geometry"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			m := testMonitor(t, engine.Engine{})
@@ -72,6 +73,12 @@ func TestRealProcessing(t *testing.T) {
 				m.mode = config.Adjacent
 			case "rollback":
 				m.retentionDays = 7
+				policy.Verification = &media.Verification{MinSSIM: .8, MinSampleSSIM: .7}
+			case "low_quality", "missing_proof", "geometry":
+				policy.Verification = &media.Verification{MinSSIM: 1}
+				if scenario != "low_quality" {
+					m.inspection = &invalidCandidate{t: t, scenario: scenario}
+				}
 			case "rejection", "retained":
 				policy.DeleteOnReject = scenario == "rejection"
 				policy.Rules.MinSavingsBytes = 1 << 30
@@ -158,6 +165,24 @@ func TestRealProcessing(t *testing.T) {
 				if !bytes.Equal(kept, installed) || bytes.Equal(installed, before) {
 					t.Fatal("installed wrong file")
 				}
+			case "low_quality", "missing_proof", "geometry":
+				expected := map[string]string{"geometry": "frame_geometry", "low_quality": "quality_mean", "missing_proof": "quality_unavailable"}
+				if result.Status != "rejected" || result.Reason != expected[scenario] || result.Path != "" || result.OutputBytes == 0 || !bytes.Equal(before, after) {
+					t.Fatal(result)
+				}
+				entries, err := os.ReadDir(filepath.Dir(name))
+				check(t, err)
+				if len(entries) != 1 {
+					t.Fatal("unexpected backup or partial output", entries)
+				}
+				attempts, err := m.DB.JobAttempts(ctx, task.ID, store.Filter{})
+				check(t, err)
+				if len(attempts.Items) != 1 || attempts.Items[0].Reason != expected[scenario] {
+					t.Fatal(attempts)
+				}
+				if scenario == "low_quality" && (attempts.Items[0].Verification == nil || len(attempts.Items[0].Verification.Samples) == 0) {
+					t.Fatal("missing quality evidence")
+				}
 			case "rejection", "retained":
 				if scenario == "retained" {
 					if result.Path != "movies/synthetic.rejected.mkv" {
@@ -226,4 +251,25 @@ func useSMB(t *testing.T, m *Monitor, base string) {
 	t.Cleanup(func() { check(t, os.RemoveAll(dir)) })
 	m.Roots[0].Path = dir
 	check(t, os.WriteFile(filepath.Join(dir, storage.MarkerName), []byte(m.Roots[0].Marker), 0600))
+}
+
+// Fault injection at the monitor after an otherwise valid encode.
+type invalidCandidate struct {
+	engine.Engine
+	t        *testing.T
+	scenario string
+}
+
+func (i *invalidCandidate) ValidateVideo(ctx context.Context, f *os.File, facts media.Facts) error {
+	if i.scenario == "geometry" && facts.Codec == "hevc" {
+		return media.RejectReason("frame_geometry")
+	}
+	return i.Engine.ValidateVideo(ctx, f, facts)
+}
+
+func (i *invalidCandidate) CompareVideo(context.Context, *os.File, *os.File, media.Plan, media.Facts, media.Facts) (media.QualityReport, error) {
+	if i.scenario == "geometry" {
+		i.t.Fatal("invalid geometry reached quality comparison")
+	}
+	return media.QualityReport{}, nil
 }

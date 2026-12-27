@@ -93,6 +93,7 @@ type Worker struct {
 }
 
 type Job struct {
+	OnTransfer     func()
 	ID             string
 	Lease          string
 	Session        string

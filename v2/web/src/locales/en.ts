@@ -1,6 +1,8 @@
+import { qualityEN, verificationErrorsEN } from "./quality.ts";
 import { profileEn } from "./profiles.ts";
 export const en = {
     app: "Squeezarr",
+    quality: qualityEN,
     profile: profileEn,
     monitor: "Monitor",
     navigation: "Navigation",
@@ -145,6 +147,7 @@ export const en = {
     reviewExpiry: "Confirmation expires",
     reviewExpired: "Confirmation expired. Close this dialog and review a fresh list.",
     removalSuccess: "Deletion completed.",
+    testJob: "Single-file test",
     manualJob: "Manual replacement",
     restore: "Restore original",
     restoreTitle: "Restore this original?",
@@ -270,9 +273,11 @@ export const en = {
         "Use 0 to 999. Lower values run first. Separate outputs for a file finish before its original can be replaced.",
     retryAt: "Next retry",
     stages: {
-        inspecting: "Inspecting",
+        inspecting: "Inspecting source",
         encoding: "Encoding",
-        verifying: "Verifying",
+        transferring: "Transferring output",
+        verifying: "Verifying media",
+        quality: "Verifying visual quality",
         publishing: "Publishing",
     },
     job: "Job",
@@ -344,6 +349,7 @@ export const en = {
         enabled: "Enabled",
     },
     errors: {
+        ...verificationErrorsEN,
         priority_updated: "Job priority updated.",
         command_pending: "The previous command is still pending. Refresh to check again.",
         receipt_unavailable: "The previous request could not be checked. Refresh to retry the check.",

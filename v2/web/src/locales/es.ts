@@ -1,8 +1,10 @@
+import { qualityES, verificationErrorsES } from "./quality.ts";
 import { profileEs } from "./profiles.ts";
 import type { Strings } from "./en.ts";
 
 export const es: Strings = {
     app: "Squeezarr",
+    quality: qualityES,
     profile: profileEs,
     monitor: "Monitor",
     navigation: "Navegación",
@@ -148,6 +150,7 @@ export const es: Strings = {
     reviewExpiry: "La confirmación caduca",
     reviewExpired: "La confirmación ha caducado. Cierra esta ventana y revisa la lista actualizada.",
     removalSuccess: "Eliminación completada.",
+    testJob: "Prueba de un archivo",
     manualJob: "Sustitución manual",
     restore: "Restaurar original",
     restoreTitle: "¿Restaurar este original?",
@@ -277,9 +280,11 @@ export const es: Strings = {
         "Usa valores de 0 a 999. Los valores más bajos se procesan primero. Los resultados separados de un archivo se completan antes de sustituir el original.",
     retryAt: "Próximo intento",
     stages: {
-        inspecting: "Analizando",
+        inspecting: "Analizando el original",
         encoding: "Codificando",
-        verifying: "Verificando",
+        transferring: "Transfiriendo salida",
+        verifying: "Verificando el archivo",
+        quality: "Verificando la calidad visual",
         publishing: "Publicando",
     },
     job: "Tarea",
@@ -351,6 +356,7 @@ export const es: Strings = {
         enabled: "Activado",
     },
     errors: {
+        ...verificationErrorsES,
         priority_updated: "Se ha actualizado la prioridad de la tarea.",
         command_pending: "La operación anterior sigue pendiente. Actualiza para volver a comprobarla.",
         receipt_unavailable: "No se pudo verificar la solicitud anterior. Actualiza para volver a comprobarla.",

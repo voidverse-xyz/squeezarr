@@ -141,8 +141,9 @@ export const job = z.object({
     priority: priority.nullable(),
     canPrioritize: z.boolean(),
     dueAt: z.number().int().nonnegative(),
-    stage: z.enum(["", "inspecting", "encoding", "verifying", "publishing"]),
+    stage: z.enum(["", "inspecting", "encoding", "transferring", "verifying", "quality", "publishing"]),
     manual: z.boolean().optional(),
+    test: z.boolean().optional(),
     id: z.string(),
     kind: z.enum(["scan", "probe", "transcode"]),
     status: z.string(),
@@ -182,6 +183,7 @@ export const jobs = page(job);
 export const logs = page(log);
 
 export const result = z.object({
+    jobId: z.string().optional(),
     id: z.string().min(1),
     profileId: z.string(),
     status: z.enum(["replaced", "transcoded", "rejected", "failed"]),
@@ -224,6 +226,25 @@ const attempt = z.object({
     outcome: z.string(),
     reason: z.string(),
     fallback: z.boolean(),
+    qualityControl: z.string().optional(),
+    qualityValue: z.number().optional(),
+    verification: z
+        .object({
+            meanSSIM: z.number(),
+            worstSSIM: z.number(),
+            samples: z
+                .array(
+                    z.object({
+                        streamIndex: z.number().int().nonnegative().optional(),
+                        timeMs: z.number(),
+                        ssim: z.number(),
+                        frames: z.number(),
+                    }),
+                )
+                .nullish(),
+            reason: z.string().optional(),
+        })
+        .nullish(),
     gpuId: z.string().optional(),
     backend: z.string().optional(),
     encoder: z.string().optional(),
@@ -297,12 +318,26 @@ const rules = z
     })
     .partial();
 
+const score = z.number().min(0).max(1);
+export const verification = z.object({ minSSIM: score, minSampleSSIM: score });
+const level = z.number().int().max(51);
+export const quality = z
+    .strictObject({
+        vaapiQp: level.min(1),
+        nvencCq: level.min(1),
+        qsvQuality: level.min(1),
+        x264Crf: level.min(0),
+        x265Crf: level.min(0),
+    })
+    .partial();
+export type Quality = z.infer<typeof quality>;
 export const accelerationMode = z.enum(["auto", "hardware", "preferred", "cpu", "backend", "device"]);
 export const outputCodec = z.enum(["h264", "hevc", "av1", "vp9"]);
 export const backend = z.enum(["vaapi", "qsv", "nvenc"]);
 export const acceleration = z
     .object({
         mode: accelerationMode,
+        quality: quality.optional(),
         codec: outputCodec,
         bitDepth: z.literal([8, 10]),
         backend: backend.optional(),
@@ -337,6 +372,8 @@ export const profile = z.looseObject({
     matchPattern: z.string(),
     flags: z.string(),
     acceleration: acceleration.optional(),
+    verification: verification.optional(),
+    requireBT709: z.boolean().optional(),
     fallbackFlags: z.string().optional(),
     outputMode: z.enum(["adjacent", "overwrite"]),
     prefix: z.string(),

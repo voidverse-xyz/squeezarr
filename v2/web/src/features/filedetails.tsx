@@ -1,3 +1,4 @@
+import { FileTest } from "@/features/filetest";
 import { Maintenance } from "@/features/maintenance";
 import { HistoryPager } from "@/components/historypager";
 import { ResultSummary } from "@/features/results";
@@ -17,6 +18,7 @@ interface Props {
     file: api.MediaFile;
     collapse: () => void;
     profiles?: api.Profile[];
+    settings?: api.Settings;
     system: api.System;
     disabled: boolean;
 }
@@ -32,7 +34,7 @@ function JobHistory({ jobs }: { jobs: api.Job[] }) {
             {jobs.map((job) => (
                 <article key={job.id} className="history-row">
                     <div className="history-title">
-                        <h3>{job.manual ? t.manualJob : t.jobs[job.kind]}</h3>
+                        <h3>{job.test ? t.testJob : job.manual ? t.manualJob : t.jobs[job.kind]}</h3>
                         <JobStatus job={job} />
                         <p>{formatDate(job.createdAt, locale)}</p>
                     </div>
@@ -46,7 +48,7 @@ function JobHistory({ jobs }: { jobs: api.Job[] }) {
 }
 
 type Intent = { name: "stop" | "requeue"; revision: number };
-export function FileDetails({ file, system, disabled, profiles, collapse }: Props) {
+export function FileDetails({ file, system, disabled, profiles, settings, collapse }: Props) {
     const { t, locale } = useLanguage();
     const { pending, run, client } = useMonitor();
     const [action, setAction] = useState<Intent>();
@@ -133,6 +135,15 @@ export function FileDetails({ file, system, disabled, profiles, collapse }: Prop
                     )}
                 </div>
             )}
+            {data && settings && !system.reviewOnly && (
+                <FileTest
+                    key={settings.revision + "/" + data.file.revision}
+                    system={system}
+                    settings={settings}
+                    details={data}
+                    disabled={blocked}
+                />
+            )}
             {data && <Maintenance system={system} details={data} disabled={blocked} onRemoveSource={collapse} />}
             {data && !!data.results.length && (
                 <section className="history">
@@ -145,7 +156,10 @@ export function FileDetails({ file, system, disabled, profiles, collapse }: Prop
                                 <h3>{item.profileId}</h3>
                                 <Badge status={resultStatus(item)} />
                             </div>
-                            <ResultSummary item={item} />
+                            <ResultSummary
+                                item={item}
+                                attempt={data.attempts?.find((attempt) => attempt.jobId === item.jobId)}
+                            />
                             <Maintenance system={system} details={data} disabled={blocked} item={item} />
                         </article>
                     ))}

@@ -23,6 +23,8 @@ import (
 )
 
 type Inspector interface {
+	ValidateVideo(context.Context, *os.File, media.Facts) error
+	CompareVideo(context.Context, *os.File, *os.File, media.Plan, media.Facts, media.Facts) (media.QualityReport, error)
 	Probe(context.Context, *os.File, bool) (json.RawMessage, error)
 	Preflight(context.Context) (engine.Capabilities, error)
 	PacketEvidence(context.Context, *os.File) (map[int]media.PacketEvidence, error)
@@ -308,9 +310,9 @@ func (m *Monitor) Run(ctx context.Context) error {
 	group.Go(func() { m.autoScan(ctx) })
 	if m.mode != config.Disabled {
 		group.Go(func() { m.dispatch(ctx) })
+		group.Go(func() { m.runManual(ctx) })
 		if m.mode == config.Controlled {
 			group.Go(func() { m.expireBackups(ctx) })
-			group.Go(func() { m.runReplacements(ctx) })
 		}
 	}
 	// A dedicated scan loop and a small probe pool keep admission bounded even
@@ -420,7 +422,14 @@ func (m *Monitor) process(ctx context.Context, t store.Task) error {
 	if ctx.Err() != nil {
 		return nil
 	}
-	if t.ManualResult != "" {
+	if t.TestProfile != nil {
+		var fault storageFault
+		reason := "test_failed"
+		if errors.As(err, &fault) {
+			reason = fault.reason
+		}
+		err = m.DB.FailTest(ctx, t, reason)
+	} else if t.ManualResult != "" {
 		err = m.DB.CancelReplacement(ctx, t)
 	} else {
 		err = m.settleError(ctx, t, err)

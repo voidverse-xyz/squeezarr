@@ -25,6 +25,8 @@ type Facts struct {
 }
 
 type Stream struct {
+	TimelineHash   string          `json:"timelineHash,omitempty"`
+	Profile        string          `json:"profile,omitempty"`
 	Index          int             `json:"index"`
 	Type           string          `json:"type"`
 	Codec          string          `json:"codec"`

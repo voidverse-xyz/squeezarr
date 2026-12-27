@@ -78,6 +78,9 @@ func Verify(plan Plan, source, output Facts) error {
 	if err != nil || format != plan.Format || containerFamilyForMuxer(format) != output.Container {
 		return errors.New("wrong_container")
 	}
+	if plan.RequireBT709 && (!confirmedBT709(source.Streams) || !confirmedBT709(output.Streams)) {
+		return rejection("not_bt709")
+	}
 	if plan.RequireSDRH264 && !strictSDRH264(source.Streams) {
 		return errors.New("strict_sdr_h264")
 	}
@@ -98,6 +101,14 @@ func Verify(plan Plan, source, output Facts) error {
 	for i, t := range tracks {
 		encoded := output.Streams[i]
 		if t.input.Type == "video" && t.input.Disposition["attached_pic"] == 0 {
+			if a := plan.Acceleration; a != nil && a.Codec == "hevc" && (a.BitDepth == 8 && encoded.Profile != "Main" || a.BitDepth == 10 && encoded.Profile != "Main 10") {
+				return rejection("wrong_hevc_profile")
+			}
+			if plan.RequireBT709 && t.frameRate == 0 && (t.input.TimelineHash == "" ||
+				t.input.TimelineHash != encoded.TimelineHash || t.input.Frames != encoded.Frames ||
+				math.Abs(t.input.FrameRate-encoded.FrameRate) > 0.01) {
+				return rejection("frame_timing")
+			}
 			video = true
 		}
 		if err := verifyTrack(t, encoded); err != nil {

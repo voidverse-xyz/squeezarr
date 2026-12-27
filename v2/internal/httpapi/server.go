@@ -112,6 +112,7 @@ func New(service context.Context, c config.Config, m *scheduler.Monitor, version
 	read("GET /api/v2/files/{id}", s.details)
 	read("GET /api/v2/commands/{id}", s.receipt)
 	read("GET /api/v2/commands/receipt", s.receiptByKey)
+	command("POST /api/v2/files/{id}/test", s.testEncode)
 	command("POST /api/v2/files/{id}/deletion", s.deletion)
 	command("POST /api/v2/files/{id}/delete", s.delete)
 	command("POST /api/v2/publications/{id}/rollback", s.rollback)

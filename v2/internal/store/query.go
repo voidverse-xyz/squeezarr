@@ -39,6 +39,7 @@ type File struct {
 	Actions        []string `json:"actions"`
 }
 type Job struct {
+	Test          bool     `json:"test"`
 	Revision      int64    `json:"revision"`
 	Priority      *int     `json:"priority"`
 	DueAt         int64    `json:"dueAt"`
@@ -302,11 +303,11 @@ func scanRow(rows rowScanner, item any, key, id *string) error {
 		return rows.Scan(key, id, &x.ID, &x.RootID, &x.Kind, &x.Path, &x.Status, &x.Reason, &x.CreatedAt,
 			&x.StartedAt, &x.FinishedAt, &x.Attempts, &x.Progress, &x.WorkerID, &x.ProfileID, &x.FPS, &x.Speed, &x.ETASeconds,
 			&x.ProfileName, &x.Codec, &x.Width, &x.Height, &x.DurationMS, &x.Bytes, &x.OutputMode, &x.Manual,
-			&x.Revision, &x.Priority, &x.DueAt, &x.CanPrioritize, &x.Stage)
+			&x.Revision, &x.Priority, &x.DueAt, &x.CanPrioritize, &x.Stage, &x.Test)
 	case *Attempt:
-		return rows.Scan(key, id, &x.ID, &x.JobID, &x.WorkerID, &x.StartedAt, &x.FinishedAt, &x.Outcome, &x.Reason, &x.Fallback, &x.GPUID, &x.Backend, &x.Encoder)
+		return x.scan(rows, key, id)
 	case *Conversion:
-		return rows.Scan(key, id, &x.ID, &x.ProfileID, &x.Status, &x.Reason, &x.Path, &x.OriginalBytes,
+		return rows.Scan(key, id, &x.ID, &x.JobID, &x.ProfileID, &x.Status, &x.Reason, &x.Path, &x.OriginalBytes,
 			&x.OutputBytes, &x.RecordedAt, &x.ReversedAt, &x.ExpiresAt, &x.FileID, &x.RootID, &x.SourcePath, &x.RemovedAt)
 	case *Event:
 		return rows.Scan(key, id, &x.ID, &x.Level, &x.Code, &x.RootID, &x.Message, &x.CreatedAt)
@@ -319,13 +320,13 @@ const fileColumns = `f.id,f.root_id,f.path,f.status,f.reason,f.bytes,f.added_at,
  coalesce((SELECT max(p.expires_at) FROM publications p WHERE p.file_id=f.id AND p.expires_at>0),0),
  f.identity!='legacy-unverified:'||f.id AND EXISTS(SELECT 1 FROM roots r WHERE r.id=f.root_id AND ` + readyRoot + `),
  EXISTS(SELECT 1 FROM publications p WHERE p.file_id=f.id AND p.settled_at=0 AND (p.claimed OR f.status!='processing')) OR EXISTS(SELECT 1 FROM removals a WHERE a.file_id=f.id AND a.settled_at=0)`
-const jobColumns = `j.id,j.root_id,j.kind,coalesce(nullif(f.removed_path,''),f.path,''),j.status,j.reason,j.created_at,j.started_at,j.finished_at,j.attempts,j.progress,
+const jobColumns = `j.id,j.root_id,j.kind,coalesce(nullif(f.removed_path,''),f.path,''),j.status,j.reason,j.created_at,j.started_at,j.finished_at,j.attempts,CASE WHEN j.detail_stage='' AND j.stage NOT IN ('verifying','publishing') THEN j.progress END,
     j.worker_id,j.profile_id,j.fps,j.speed,j.eta_seconds,j.profile_name,
     j.input_codec,j.input_width,j.input_height,j.input_duration_ms,
     j.input_bytes,coalesce(json_extract(j.plan,'$.outputMode'),''),j.manual_result!='',
     j.revision,CASE WHEN j.kind='transcode' AND j.plan IS NOT NULL AND j.manual_result='' THEN (j.priority%1000000)/1000 END,
     j.due_at,j.kind='transcode' AND j.status IN ('pending','waiting') AND j.plan IS NOT NULL AND j.manual_result=''
-     AND j.profile_revision=(SELECT revision FROM settings),j.stage`
+     AND j.profile_revision=(SELECT revision FROM settings),coalesce(nullif(j.detail_stage,''),j.stage),j.test_state!=''`
 
 type Conversion struct {
 	Result
@@ -337,7 +338,7 @@ type Conversion struct {
 func (s *Store) Results(ctx context.Context, f Filter) (Page[Conversion], error) {
 	return list[Conversion](ctx, s, f, listing{
 		name: "results",
-		columns: `h.id,h.profile_id,h.status,h.reason,h.path,h.original_bytes,h.output_bytes,
+		columns: `h.id,coalesce(h.job_id,''),h.profile_id,h.status,h.reason,h.path,h.original_bytes,h.output_bytes,
    h.recorded_at,h.reversed_at,coalesce(p.expires_at,0),h.file_id,f.root_id,coalesce(nullif(f.removed_path,''),f.path),h.removed_at`,
 		from:   `result_history h JOIN files f ON f.id=h.file_id LEFT JOIN publications p ON p.id=h.id AND p.job_id=h.job_id`,
 		status: "h.status", search: "coalesce(nullif(f.removed_path,''),f.path)||' '||h.path||' '||h.profile_id", order: "h.recorded_at", id: "h.id",

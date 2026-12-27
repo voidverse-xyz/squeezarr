@@ -11,6 +11,8 @@ import (
 // Plan is the immutable policy snapshot for one attempt. Args contains only
 // typed and validated output options. The executor owns paths and global flags.
 type Plan struct {
+	RequireBT709      bool          `json:"requireBT709,omitempty"`
+	Verification      *Verification `json:"verification,omitempty"`
 	Acceleration      *Acceleration `json:"acceleration,omitempty"`
 	DeviceID          string        `json:"deviceId,omitempty"`
 	ProfileID         string        `json:"profileId"`
@@ -61,7 +63,7 @@ func buildPlans(p Profile, filename string, facts Facts) (Plan, Plan, error) {
 func (p compiledProfile) plans(filename string, facts Facts) (Plan, Plan, error) {
 	ext := normalizeExtension(path.Ext(filename))
 	plan := Plan{
-		Acceleration: p.Acceleration, ProfileID: p.ID, OutputMode: p.OutputMode, Extension: ext, Filters: slices.Clone(p.Filters),
+		RequireBT709: p.RequireBT709, Verification: p.Verification, Acceleration: p.Acceleration, ProfileID: p.ID, OutputMode: p.OutputMode, Extension: ext, Filters: slices.Clone(p.Filters),
 		DeleteOnReject: p.DeleteOnReject, MinSavingsBytes: p.Rules.MinSavingsBytes,
 		MinSavingsPercent: p.Rules.MinSavingsPercent, RequireSDRH264: p.RequireSDRH264,
 	}

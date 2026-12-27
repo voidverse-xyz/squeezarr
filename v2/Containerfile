@@ -18,10 +18,10 @@ ENV CGO_ENABLED=1 GOMAXPROCS=2
 RUN --mount=type=cache,id=squeezarr-v2-go,target=/root/.cache/go-build \
     go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/ ./cmd/squeezarr ./cmd/squeezarr-import
 
-FROM debian:trixie-slim AS runtime
+FROM ubuntu:26.10 AS runtime
 RUN apt-get update && \
     if [ "$(dpkg --print-architecture)" = amd64 ]; then intel="intel-media-va-driver i965-va-driver libmfx-gen1.2 libvpl2"; fi && \
-    apt-get install -y --no-install-recommends ca-certificates ffmpeg mesa-va-drivers pci.ids tini $intel \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates ffmpeg mesa-va-drivers pci.ids tini $intel \
     && rm -rf /var/lib/apt/lists/* \
     && install -o 1000 -g 1000 -m 0700 -d /config /data /spool /spools /scratch
 WORKDIR /app

@@ -243,6 +243,7 @@ export function Profiles({
                         {config.templates.map((template) => (
                             <div key={template.id}>
                                 <h3>{template.name}</h3>
+                                {template.acceleration && <EncodingSummary profile={template} />}
                                 {template.outputMode === "overwrite" && <p>{p.overwriteWarning}</p>}
                                 <button
                                     className="button small"

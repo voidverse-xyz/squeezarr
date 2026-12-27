@@ -283,7 +283,8 @@ class Lab:
 
         settings["revision"] = saved["revision"]
         if self.home:
-            primary["acceleration"]["mode"] = "preferred"
+            primary["acceleration"].update(mode="preferred", quality={"x265Crf": 21})
+            primary["verification"] = {"minSSIM": 0.94, "minSampleSSIM": 0.88}
         else:
             primary["fallbackFlags"] = "-map 0 -c copy -c:v libx265 -crf 22 -preset slow -pix_fmt yuv420p10le -threads 2"
         self.api("settings", "PUT", settings, revision=settings["revision"])
@@ -420,6 +421,13 @@ class Lab:
             require(len(transcodes) == 2 and all(a["fallback"] and a["encoder"] == "libx265" and
                     a["backend"] == "cpu" and not a.get("gpuId") for a in transcodes),
                     "Missing fallback evidence for an attempt")
+            if self.home:
+                require(all(a["qualityControl"] == "crf" and a["qualityValue"] == 21 for a in transcodes),
+                        "Selected CRF missing from history")
+                verified = next(a["verification"] for a in transcodes if a["outcome"] == "succeeded")
+                require(verified["meanSSIM"] >= 0.94 and verified["worstSSIM"] >= 0.88 and
+                        len(verified["samples"]) >= 10, "Incomplete monitor quality evidence")
+                print("Verified reference quality across the entire Home LAN encode.", flush=True)
             print("Both attempts recorded fallback and the verified output is 10-bit HEVC.", flush=True)
         self.api("scans", "POST", {})
         wait_for("follow-up scan", lambda: self.api("system")["activeJobs"] == 0)

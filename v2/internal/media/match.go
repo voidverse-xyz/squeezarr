@@ -178,6 +178,9 @@ func (p compiledProfile) matchRules(filename string, f Facts) Decision {
 		if p.include != nil && !p.include.MatchString(filename) {
 			decision.Reasons = append(decision.Reasons, "path")
 		}
+		if p.RequireBT709 && !confirmedBT709(f.Streams) {
+			decision.Reasons = append(decision.Reasons, "not_bt709")
+		}
 		if p.RequireSDRH264 && !strictSDRH264(f.Streams) {
 			decision.Reasons = append(decision.Reasons, "strict_sdr_h264")
 		}

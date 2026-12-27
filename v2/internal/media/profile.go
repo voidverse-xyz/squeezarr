@@ -17,6 +17,8 @@ const (
 )
 
 type Profile struct {
+	RequireBT709    bool          `json:"requireBT709,omitempty"`
+	Verification    *Verification `json:"verification,omitempty"`
 	Acceleration    *Acceleration `json:"acceleration,omitempty"`
 	ID              string        `json:"id"`
 	Name            string        `json:"name"`
@@ -102,7 +104,16 @@ func Templates() []Profile {
 		Flags:   "-map 0 -c copy -c:v hevc_vaapi -qp 24 -pix_fmt:v p010le",
 		Filters: []string{AcceptMinimalSize},
 	}
-	return append(ProductionProfiles(), amd)
+	qp := 26
+	balanced := Profile{
+		ID: "balanced-hevc", Name: "Balanced HEVC — Compatibility & Quality", Priority: 5,
+		FileExtensions: []string{"mkv"}, RequireSDRH264: true, RequireBT709: true,
+		OutputMode: Overwrite, DeleteOnReject: true, Filters: []string{AcceptMinimalSize},
+		Rules:        Rules{Containers: []string{"matroska"}, MinSavingsPercent: 25},
+		Acceleration: &Acceleration{Mode: "hardware", Codec: "hevc", BitDepth: 8, Quality: &EncoderQuality{VAAPIQP: &qp}},
+		Verification: &Verification{MinSSIM: 0.94, MinSampleSSIM: 0.88},
+	}
+	return append(ProductionProfiles(), balanced, amd)
 }
 
 // ProductionProfiles is an explicit opt-in. Never append it to a fresh install
@@ -175,6 +186,12 @@ func validateProfileFields(p Profile) error {
 	}
 	if err := validateRules(p.Rules); err != nil {
 		return err
+	}
+	if p.Verification != nil && !p.Verification.valid() {
+		return errors.New("invalid_verification")
+	}
+	if p.Acceleration != nil && !p.Acceleration.validQuality() {
+		return errors.New("invalid_quality")
 	}
 	if p.Acceleration != nil && (!p.Acceleration.valid() || p.Flags != "" || p.FallbackFlags != "") {
 		return errors.New("invalid_acceleration")

@@ -14,6 +14,7 @@ import (
 )
 
 type Result struct {
+	JobID         string `json:"jobId,omitempty"`
 	RemovedAt     int64  `json:"removedAt"`
 	CanReplace    bool   `json:"canReplace"`
 	CanDelete     bool   `json:"canDelete"`
@@ -59,17 +60,20 @@ type Stream struct {
 }
 
 type Attempt struct {
-	ID         string `json:"id"`
-	JobID      string `json:"jobId"`
-	WorkerID   string `json:"workerId"`
-	StartedAt  int64  `json:"startedAt"`
-	FinishedAt int64  `json:"finishedAt"`
-	Outcome    string `json:"outcome"`
-	Reason     string `json:"reason"`
-	Fallback   bool   `json:"fallback"`
-	GPUID      string `json:"gpuId,omitempty"`
-	Backend    string `json:"backend,omitempty"`
-	Encoder    string `json:"encoder,omitempty"`
+	QualityControl string               `json:"qualityControl,omitempty"`
+	QualityValue   float64              `json:"qualityValue"`
+	Verification   *media.QualityReport `json:"verification,omitempty"`
+	ID             string               `json:"id"`
+	JobID          string               `json:"jobId"`
+	WorkerID       string               `json:"workerId"`
+	StartedAt      int64                `json:"startedAt"`
+	FinishedAt     int64                `json:"finishedAt"`
+	Outcome        string               `json:"outcome"`
+	Reason         string               `json:"reason"`
+	Fallback       bool                 `json:"fallback"`
+	GPUID          string               `json:"gpuId,omitempty"`
+	Backend        string               `json:"backend,omitempty"`
+	Encoder        string               `json:"encoder,omitempty"`
 }
 
 func (s *Store) Details(ctx context.Context, id string, roots ...config.Root) (Details, error) {
@@ -119,7 +123,7 @@ func (s *Store) DetailsPage(ctx context.Context, id, token string, roots ...conf
 		return details, err
 	}
 	details.CanDelete = details.CanDelete && !details.Unsettled
-	results, err := tx.QueryContext(ctx, `SELECT h.id,h.profile_id,h.status,h.reason,h.path,h.original_bytes,h.output_bytes,
+	results, err := tx.QueryContext(ctx, `SELECT h.id,coalesce(h.job_id,''),h.profile_id,h.status,h.reason,h.path,h.original_bytes,h.output_bytes,
   h.recorded_at,h.reversed_at,coalesce(p.expires_at,0),h.removed_at,
  EXISTS(SELECT 1 FROM artifacts a WHERE a.id=h.id AND a.file_id=h.file_id AND a.released_at=0 AND a.role='adjacent'
    AND h.removed_at=0 AND h.reversed_at=0 AND p.phase='clean'),
@@ -143,7 +147,7 @@ func (s *Store) DetailsPage(ctx context.Context, id, token string, roots ...conf
 			break
 		}
 		var result Result
-		if err := results.Scan(&result.ID, &result.ProfileID, &result.Status, &result.Reason, &result.Path, &result.OriginalBytes, &result.OutputBytes,
+		if err := results.Scan(&result.ID, &result.JobID, &result.ProfileID, &result.Status, &result.Reason, &result.Path, &result.OriginalBytes, &result.OutputBytes,
 			&result.RecordedAt, &result.ReversedAt, &result.ExpiresAt, &result.RemovedAt, &result.CanDelete, &result.CanReplace, &result.CanRollback); err != nil {
 			return details, err
 		}
@@ -190,7 +194,7 @@ func (d *Details) loadAttempts(ctx context.Context, tx *sql.Tx) error {
 	defer rows.Close()
 	for rows.Next() {
 		var a Attempt
-		if err = rows.Scan(&a.ID, &a.JobID, &a.WorkerID, &a.StartedAt, &a.FinishedAt, &a.Outcome, &a.Reason, &a.Fallback, &a.GPUID, &a.Backend, &a.Encoder); err != nil {
+		if err = a.scan(rows); err != nil {
 			return err
 		}
 		d.Attempts = append(d.Attempts, a)

@@ -53,6 +53,19 @@ func (s *Store) Start(ctx context.Context, roots []config.Root, defaults []byte)
    WHERE finished_at=0`, s.now()); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status='cancelled',reason='monitor_restart',lease=NULL,finished_at=?
+    WHERE test_state='active' AND status='running'`, s.now()); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE files SET status=CASE WHEN EXISTS(
+      SELECT 1 FROM jobs WHERE file_id=files.id AND finished_at=0) THEN 'queued' ELSE 'stopped' END,
+      reason='monitor_restart',revision=revision+1 WHERE status='processing' AND id IN
+      (SELECT file_id FROM jobs WHERE test_state='active')`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE jobs SET test_state='finished' WHERE test_state='active'"); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE files SET status='stopped',reason='monitor_restart',revision=revision+1
    WHERE id IN(SELECT file_id FROM jobs WHERE manual_result!='' AND status='running')`); err != nil {
 			return err
@@ -270,6 +283,7 @@ func (s *Store) SetPaused(ctx context.Context, paused bool) error {
 		if !paused {
 			var unsettled, legacy bool
 			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM removals WHERE settled_at=0) OR
+      EXISTS(SELECT 1 FROM jobs WHERE test_state='active') OR
       EXISTS(SELECT 1 FROM jobs WHERE manual_result!='' AND status='running'),EXISTS(SELECT 1 FROM legacy_review)`).Scan(&unsettled, &legacy); err != nil {
 				return err
 			}

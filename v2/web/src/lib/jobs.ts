@@ -4,17 +4,24 @@ import { formatDuration, formatElapsed, type Locale } from "./format.ts";
 // Pausing dispatch leaves the current attempt running. A waiting or held job
 // can still carry samples from its previous attempt, including a start time.
 export function jobProgress(job: Job) {
-    return job.status === "running" && !job.finishedAt ? job.progress : null;
+    return job.status === "running" && !job.finishedAt && encoding(job) ? job.progress : null;
+}
+
+function encoding(job: Job) {
+    return job.stage === "encoding" || (!job.stage && job.kind === "transcode");
 }
 
 export function jobMetrics(job: Job, locale: Locale, now = Date.now()) {
     const running = job.status === "running" && !job.finishedAt;
     const metric = (value?: number | null) =>
-        running && value && value > 0 ? value.toLocaleString(locale, { maximumFractionDigits: 2 }) : null;
+        running && encoding(job) && value && value > 0
+            ? value.toLocaleString(locale, { maximumFractionDigits: 2 })
+            : null;
     const end = running ? now : job.finishedAt;
     const elapsed = formatElapsed(job.startedAt, end);
     const speed = metric(job.speed);
-    const eta = running && job.etaSeconds && job.etaSeconds > 0 ? formatDuration(job.etaSeconds * 1000) : null;
+    const eta =
+        running && encoding(job) && job.etaSeconds && job.etaSeconds > 0 ? formatDuration(job.etaSeconds * 1000) : null;
     return { speed: speed && speed + "×", fps: metric(job.fps), elapsed, eta };
 }
 

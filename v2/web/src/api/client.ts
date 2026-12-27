@@ -51,7 +51,8 @@ export function createClient(token: string, onExpired: () => void) {
         signal?.throwIfAborted();
         signal?.addEventListener("abort", cancel);
         const verifiesMedia = mutation && /\/(deletion|delete|rollback)$/.test(path);
-        const timer = setTimeout(cancel, verifiesMedia ? VERIFICATION_TIMEOUT : REQUEST_TIMEOUT);
+        const timeout = mutation && path.endsWith("/test") ? 45_000 : REQUEST_TIMEOUT;
+        const timer = setTimeout(cancel, verifiesMedia ? VERIFICATION_TIMEOUT : timeout);
 
         try {
             const response = await fetch(API_PREFIX + path, {

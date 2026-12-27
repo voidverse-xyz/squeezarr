@@ -81,22 +81,28 @@ func (s *Store) JobAttempts(ctx context.Context, id string, f Filter) (Page[Atte
 	})
 }
 
-const attemptColumns = `a.rowid,a.job_id,a.worker_id,a.started_at,a.finished_at,a.outcome,a.reason,a.fallback,a.gpu_id,a.backend,a.encoder`
+const attemptColumns = `a.rowid,a.job_id,a.worker_id,a.started_at,a.finished_at,a.outcome,a.reason,a.fallback,a.gpu_id,a.backend,a.encoder,a.selected_plan,a.verification`
 
 // Stage updates are durable and lease-fenced. The actual publisher still
 // owns admission and cancellation through its journal.
 const (
-	Encoding   = "encoding"
-	Verifying  = "verifying"
-	Publishing = "publishing"
+	Transferring = "transferring"
+	Quality      = "quality"
+	Encoding     = "encoding"
+	Verifying    = "verifying"
+	Publishing   = "publishing"
 )
 
 func (s *Store) Stage(ctx context.Context, t Task, stage string) error {
+	detail := ""
+	if stage == Quality || stage == Transferring {
+		detail, stage = stage, Verifying
+	}
 	if t.Kind != Transcode || (stage != Encoding && stage != Verifying && stage != Publishing) {
 		return ErrConflict
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE jobs SET stage=? WHERE id=? AND kind='transcode'
-  AND status='running' AND lease=? AND worker_id=?`, stage, t.ID, t.Lease, t.WorkerID)
+	result, err := s.db.ExecContext(ctx, `UPDATE jobs SET stage=?,detail_stage=? WHERE id=? AND kind='transcode'
+  AND status='running' AND lease=? AND worker_id=?`, stage, detail, t.ID, t.Lease, t.WorkerID)
 	err = changed(result, err)
 	if errors.Is(err, ErrConflict) {
 		return ErrStale

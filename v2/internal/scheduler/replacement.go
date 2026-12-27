@@ -34,14 +34,19 @@ func (m *Monitor) Replace(ctx context.Context, id, fileID string, revision int64
 	return task.ID, nil
 }
 
-func (m *Monitor) runReplacements(ctx context.Context) {
+func (m *Monitor) runManual(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case task := <-m.manual:
 			if err := m.process(ctx, task); err != nil && ctx.Err() == nil {
-				slog.Error("manual replacement stopped", "job", task.ID)
+				slog.Error("manual operation stopped", "job", task.ID)
+			}
+			if task.TestProfile != nil {
+				if err := m.DB.FinishTest(ctx, task); err != nil && ctx.Err() == nil {
+					slog.Error("test pause fence retained", "job", task.ID)
+				}
 			}
 			<-m.manualSlot
 		}

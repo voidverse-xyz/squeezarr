@@ -141,3 +141,21 @@ test("attempt pages bind their cursor and sort to one encoded job ID", () => {
     assert.deepEqual(attempts.parse(page), page);
     assert.throws(() => attempts.parse({ ...page, items: [{ ...attempt, fallback: "false" }] }));
 });
+
+test("post-encode stages discard stale encoder speed, percentage and ETA", () => {
+    for (const stage of ["inspecting", "transferring", "verifying", "quality", "publishing"]) {
+        const row = job.parse({
+            ...queued,
+            status: "running",
+            stage,
+            test: true,
+            speed: 3,
+            fps: 72,
+            etaSeconds: 1,
+            progress: 99.9,
+        });
+        assert.equal(jobProgress(row), null);
+        assert.deepEqual(jobMetrics(row, "en", 60018), { speed: null, fps: null, eta: null, elapsed: "01:00" });
+        assert.equal(row.test, true);
+    }
+});

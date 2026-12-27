@@ -52,7 +52,8 @@ func (n probeNumber) milliseconds() (int64, error) {
 }
 
 type probeReport struct {
-	Format struct {
+	Timelines map[int]string `json:"decoded_timelines"`
+	Format    struct {
 		Name     string      `json:"format_name"`
 		Size     probeNumber `json:"size"`
 		Duration probeNumber `json:"duration"`
@@ -69,6 +70,7 @@ type probeReport struct {
 }
 
 type probeStream struct {
+	Profile       string         `json:"profile"`
 	Index         *int           `json:"index"`
 	Type          string         `json:"codec_type"`
 	Codec         string         `json:"codec_name"`
@@ -134,6 +136,7 @@ func ParseProbe(raw []byte) (Facts, error) {
 			return Facts{}, errors.New("duplicate_stream_index")
 		}
 		seen[s.Index] = true
+		s.TimelineHash = report.Timelines[s.Index]
 		f.Streams = append(f.Streams, s)
 		if !primary && s.Type == "video" && s.Disposition["attached_pic"] == 0 {
 			f.Width, f.Height, f.BitDepth = s.Width, s.Height, s.BitDepth
@@ -159,7 +162,7 @@ func ParseProbe(raw []byte) (Facts, error) {
 }
 
 func (p probeStream) stream(ordinal int) (Stream, error) {
-	s := Stream{Index: ordinal, Type: p.Type, Codec: p.Codec, Width: p.Width, Height: p.Height,
+	s := Stream{Profile: p.Profile, Index: ordinal, Type: p.Type, Codec: p.Codec, Width: p.Width, Height: p.Height,
 		PixelFormat: p.PixelFormat, Transfer: p.Transfer, Primaries: p.Primaries, Space: p.Space,
 		ColorRange: p.ColorRange, SampleAspect: p.SampleAspect, Title: p.Tags.Title, AttachmentName: p.Tags.Filename, MIMEType: p.Tags.MIMEType,
 		Channels: p.Channels, ChannelLayout: p.ChannelLayout, Disposition: p.Disposition,

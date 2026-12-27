@@ -15,15 +15,16 @@ import (
 )
 
 type assignment struct {
-	encoding  bool
-	device    string
-	owner     owner
-	limit     int64
-	deadline  time.Time
-	acked     bool
-	completed bool
-	ending    bool
-	released  bool
+	onTransfer func()
+	encoding   bool
+	device     string
+	owner      owner
+	limit      int64
+	deadline   time.Time
+	acked      bool
+	completed  bool
+	ending     bool
+	released   bool
 
 	// A slow scheduler callback may skip intermediate samples. Control messages
 	// are delivered once per state transition and never wait for a consumer.
@@ -59,7 +60,7 @@ func (p *Pool) reserve(ctx context.Context, workerID string, j Job, o offer) (*p
 	if remaining < j.MaxBytes {
 		return nil, nil, ErrCapacity
 	}
-	a := &assignment{device: o.DeviceID, owner: o.Owner, limit: j.MaxBytes, deadline: time.Now().Add(ackTimeout),
+	a := &assignment{onTransfer: j.OnTransfer, device: o.DeviceID, owner: o.Owner, limit: j.MaxBytes, deadline: time.Now().Add(ackTimeout),
 		samples: make(chan progress, 1), acknowledged: make(chan struct{}), result: make(chan result, 1), cleaned: make(chan bool, 1)}
 	s.jobs[j.Lease] = a
 	s.worker.Busy = len(s.jobs)
@@ -158,6 +159,10 @@ func (p *Pool) await(ctx context.Context, s *peer, a *assignment, notify func(en
 		case sample := <-a.samples:
 			if previous.advance(sample) {
 				watchdog.Reset(p.cfg.StallTimeout)
+				if sample.Stage == "copying" && a.onTransfer != nil {
+					a.onTransfer()
+					a.onTransfer = nil
+				}
 				if sample.Stage == "encoding" && notify != nil {
 					notify(sample.Sample)
 				}

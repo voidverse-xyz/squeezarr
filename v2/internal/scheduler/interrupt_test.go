@@ -48,11 +48,18 @@ func (g *gatedInspector) Encode(ctx context.Context, src, dst *os.File, plan eng
 	return g.Engine.Encode(ctx, src, dst, plan, progress)
 }
 
+func (g *gatedInspector) CompareVideo(ctx context.Context, src, dst *os.File, p media.Plan, before, after media.Facts) (media.QualityReport, error) {
+	if g.boundary == "quality" {
+		return media.QualityReport{}, g.wait(ctx)
+	}
+	return g.Engine.CompareVideo(ctx, src, dst, p, before, after)
+}
+
 func TestStopDuringRealPublicationPipeline(t *testing.T) {
 	if os.Getenv("SQUEEZARR_TEST_MEDIA") != "1" {
 		t.Skip("opt in inside isolated FFmpeg image")
 	}
-	for _, stage := range []string{"inspecting", "encoding", "verifying"} {
+	for _, stage := range []string{"inspecting", "encoding", "verifying", "quality"} {
 		t.Run(stage, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
@@ -89,7 +96,7 @@ func TestStopDuringRealPublicationPipeline(t *testing.T) {
 			}
 			current, err := m.DB.Details(ctx, task.FileID)
 			check(t, err)
-			if current.Unsettled != (stage == "verifying") {
+			if current.Unsettled != (stage == "verifying" || stage == "quality") {
 				t.Fatal("unexpected stage ownership")
 			}
 			check(t, m.FileAction(ctx, task.FileID, current.File.Revision, "stop"))

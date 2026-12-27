@@ -1,4 +1,5 @@
-import { acceleration, type Profile, type Worker } from "../api/contracts.ts";
+import { verification, acceleration, type Profile, type Worker } from "../api/contracts.ts";
+import { readQuality, qualityKeys } from "./quality.ts";
 import { newId } from "../api/client.ts";
 
 export const listRules = [
@@ -67,7 +68,9 @@ function formAcceleration(form: FormData) {
     const mode = form.get("acceleration");
     if (!mode || mode === "custom") return undefined;
     const [workerId, deviceId, extra] = String(form.get("device") ?? "").split("/");
+    const quality = readQuality(form);
     const result = acceleration.safeParse({
+        ...(quality && { quality }),
         mode,
         codec: form.get("codec"),
         bitDepth: Number(form.get("bitDepth")),
@@ -75,6 +78,9 @@ function formAcceleration(form: FormData) {
         ...(mode === "device" && { workerId, deviceId }),
     });
     if (!result.success || (mode === "device" && extra !== undefined)) throw new Error("invalid_acceleration");
+    const allowed = qualityKeys(result.data.mode, result.data.codec, result.data.backend);
+    if (quality && Object.keys(quality).some((key) => !allowed.some((name) => name === key)))
+        throw new Error("invalid_quality");
     return result.data;
 }
 
@@ -125,6 +131,13 @@ export function formProfile(profile: Profile, form: FormData): Profile {
     rules.minSavingsPercent = Number(text("minSavingsPercent"));
 
     const target = formAcceleration(form);
+    const thresholds = form.has("ssim")
+        ? verification.safeParse({
+              minSSIM: text("minSSIM") ? Number(text("minSSIM")) : null,
+              minSampleSSIM: text("minSampleSSIM") ? Number(text("minSampleSSIM")) : null,
+          })
+        : undefined;
+    if (thresholds && !thresholds.success) throw new Error("invalid_verification");
     const filters = new Set(profile.filters);
     for (const filter of ["accept-minimal-size", "same-file"]) {
         if (form.has(filter)) filters.add(filter);
@@ -140,6 +153,8 @@ export function formProfile(profile: Profile, form: FormData): Profile {
         fileExtensions: list("fileExtensions").map((ext) => ext.replace(/^\./, "")),
         outputMode: text("outputMode") === "overwrite" ? "overwrite" : "adjacent",
         acceleration: target,
+        verification: thresholds?.data,
+        requireBT709: form.has("requireBT709") || undefined,
         flags: target ? "" : text("flags"),
         fallbackFlags: target ? "" : text("fallbackFlags"),
         prefix: raw("prefix"),

@@ -76,7 +76,7 @@ export function ActiveJobs() {
             {data?.items.map((job) => {
                 const { speed, fps, eta, elapsed } = jobMetrics(job, locale);
                 const metrics = [
-                    job.manual ? t.manualJob : t.jobs[job.kind],
+                    job.test ? t.testJob : job.manual ? t.manualJob : t.jobs[job.kind],
                     jobStage(t, job),
                     job.workerId,
                     job.profileName || job.profileId,

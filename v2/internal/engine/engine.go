@@ -65,12 +65,10 @@ type Plan struct {
 func (e Engine) Probe(ctx context.Context, source *os.File, countFrames bool) (json.RawMessage, error) {
 	args := []string{"-v", "error", "-protocol_whitelist", "file", "-show_format",
 		"-show_streams", "-show_chapters", "-show_data_hash", "sha256", "-of", "json"}
-	timeout := probeTimeout
 	if countFrames {
-		args = append(args, "-count_frames", "-count_packets")
-		timeout = verificationTimeout
+		return e.probeDecoded(ctx, source, args)
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	output := &boundedBuffer{remaining: probeLimit}
 	if err := e.probeCommand().run(ctx, []*os.File{source}, 0, append(args, sourceName), output); err != nil {
@@ -209,7 +207,11 @@ func (c command) run(ctx context.Context, files []*os.File, limit int64, args []
 	if !filepath.IsAbs(c.binary) {
 		return ErrUnavailable
 	}
-	if err := validateHandles(files); err != nil {
+	if len(files) == 3 && limit == 0 {
+		if err := validateComparison(files); err != nil {
+			return err
+		}
+	} else if err := validateHandles(files); err != nil {
 		return err
 	}
 	if unix.Access(c.binary, unix.X_OK) != nil {

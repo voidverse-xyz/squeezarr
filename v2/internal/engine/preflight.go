@@ -93,7 +93,7 @@ func (e Engine) Preflight(ctx context.Context) (Capabilities, error) {
 			var format media.Format
 			err := e.testEncoder(ctx, test, &format)
 			if err != nil {
-				if errors.Is(err, ErrEncode) || errors.Is(err, ErrInvalidMedia) {
+				if _, rejected := media.RejectedBy(err); rejected || errors.Is(err, ErrEncode) || errors.Is(err, ErrInvalidMedia) {
 					continue
 				}
 				return caps, err
@@ -206,6 +206,11 @@ func (e Engine) testEncoder(ctx context.Context, test sample, observed *media.Fo
 	width, height := 64, 64
 	if gpu {
 		width, height = 256, 144
+		// Trigger hardware surface alignment while retaining a 1080-line
+		// display window. Small aligned samples cannot expose this fault.
+		if test.codec == "hevc" {
+			width, height = 1920, 1080
+		}
 	}
 	raw := make([]byte, 2*width*height*3/2)
 	format := []string{"-f", "rawvideo", "-pixel_format", "yuv420p", "-video_size", fmt.Sprintf("%dx%d", width, height)}
@@ -276,6 +281,13 @@ func (e Engine) testEncoder(ctx context.Context, test sample, observed *media.Fo
 		return ErrInvalidMedia
 	}
 	if test.depth != 0 {
+		facts, err := media.ParseProbe(rawReport)
+		if err != nil || facts.Width != width || facts.Height != height {
+			return ErrInvalidMedia
+		}
+		if err := e.ValidateVideo(ctx, encoded, facts); err != nil {
+			return err
+		}
 		*observed = media.Format{Encoder: test.encoder, Backend: media.Backend(test.encoder), BitDepth: test.depth, PixelFormat: track.PixelFormat, Profile: track.Profile}
 		if track.Frames != 2 || !media.ValidFormat(*observed) {
 			return ErrInvalidMedia

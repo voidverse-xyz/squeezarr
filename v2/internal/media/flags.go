@@ -188,6 +188,8 @@ func validOption(opt option, kind string) bool {
 		return integer(value, 0, 63)
 	case "-g":
 		return integer(value, 1, 100000)
+	case "-enc_time_base":
+		return kind == "v" && value == "demux"
 	case "-fps_mode":
 		return oneOf(value, "passthrough", "cfr", "vfr", "auto")
 	case "-r":

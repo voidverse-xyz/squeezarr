@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { accelerationMode, backend, outputCodec, type Profile, type Worker } from "@/api/contracts";
 import { useLanguage } from "@/hooks/language";
+import { QualityInputs, QualitySummary } from "@/features/quality";
+import { qualityKeys } from "@/lib/quality";
 import { deviceChoices } from "@/lib/profiles";
 
 export function EncodingSummary({ profile }: { profile: Profile }) {
@@ -15,6 +17,7 @@ export function EncodingSummary({ profile }: { profile: Profile }) {
             </span>
             <span>{p.accelerationModes[target.mode]}</span>
             {target.backend && <span>{p.backends[target.backend]}</span>}
+            <QualitySummary profile={profile} />
             {target.deviceId && (
                 <span>
                     {target.workerId} · {target.deviceId}
@@ -173,6 +176,12 @@ export function Encoding({ profile, workers }: { profile: Profile; workers: Work
                                 {(!devices.length || missingDevice) && <small className="excluded">{p.noDevice}</small>}
                             </label>
                         )}
+                        <p className="full">{t.quality.preserve}</p>
+                        {codec === "hevc" && <small className="full">{t.quality.compatibility}</small>}
+                        <QualityInputs
+                            controls={qualityKeys(mode, codec, selectedBackend)}
+                            defaults={target?.quality}
+                        />
                     </>
                 )}
             </div>

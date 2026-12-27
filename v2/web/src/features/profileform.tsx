@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { ChevronRight, Eye, Save } from "lucide-react";
 import { useLanguage } from "@/hooks/language";
 import type { Profile, System } from "@/api/contracts";
+import { Verification } from "@/features/quality";
 import { Encoding } from "@/features/encoding";
 import { Publication } from "@/features/publication";
 import { Confirm, Dialog, Notice } from "@/components/ui";
@@ -38,6 +39,10 @@ function SourceRules({ profile }: { profile: Profile }) {
                             {p.strict}
                             <small>{p.strictHelp}</small>
                         </span>
+                    </label>
+                    <label className="check full">
+                        <input type="checkbox" name="requireBT709" defaultChecked={profile.requireBT709} />
+                        {t.quality.bt709}
                     </label>
                 </div>
             </fieldset>
@@ -151,6 +156,7 @@ function Output({ profile, system }: { profile: Profile; system: System }) {
                     {overwrite && <div className="banner caution full">{p.overwriteWarning}</div>}
                 </div>
             </fieldset>
+            <Verification profile={profile} />
             <fieldset>
                 <legend>{p.filters}</legend>
                 <div className="form-grid">
@@ -228,8 +234,8 @@ export function ProfileForm({ profile, system, copy, conflict, disabled, onSave,
         } catch (error) {
             const code = error instanceof Error ? error.message : "";
             setError(
-                code === "invalid_acceleration"
-                    ? t.errors.invalid_acceleration
+                code === "invalid_acceleration" || code === "invalid_quality" || code === "invalid_verification"
+                    ? t.errors[code]
                     : code === "invalidList"
                       ? p.invalidList
                       : p.invalidRange,

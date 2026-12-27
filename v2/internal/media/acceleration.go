@@ -8,12 +8,13 @@ import (
 )
 
 type Acceleration struct {
-	Mode     string `json:"mode"`
-	Codec    string `json:"codec"`
-	BitDepth int    `json:"bitDepth"`
-	Backend  string `json:"backend,omitempty"`
-	DeviceID string `json:"deviceId,omitempty"`
-	WorkerID string `json:"workerId,omitempty"`
+	Quality  *EncoderQuality `json:"quality,omitempty"`
+	Mode     string          `json:"mode"`
+	Codec    string          `json:"codec"`
+	BitDepth int             `json:"bitDepth"`
+	Backend  string          `json:"backend,omitempty"`
+	DeviceID string          `json:"deviceId,omitempty"`
+	WorkerID string          `json:"workerId,omitempty"`
 }
 
 var workerID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
@@ -41,11 +42,11 @@ func HasFallback(p Profile) bool {
 }
 
 func (a Acceleration) args(encoder string) []string {
-	return append([]string{"-map", "0", "-c", "copy"}, VideoFlags(encoder, a.BitDepth)...)
+	return append([]string{"-map", "0", "-c", "copy"}, qualityFlags(encoder, a.BitDepth, a.Quality)...)
 }
 
 func (a Acceleration) allows(encoder, worker, device string, fallback bool) bool {
-	if !a.valid() || Codec(encoder) != a.Codec {
+	if !a.valid() || !a.validQuality() || Codec(encoder) != a.Codec {
 		return false
 	}
 	backend := Backend(encoder)
@@ -70,6 +71,9 @@ func selectEncoder(plan Plan, encoder, device string) Plan {
 	if a := plan.Acceleration; a != nil {
 		plan.Encoder = encoder
 		plan.Args = a.args(encoder)
+		if plan.RequireBT709 {
+			plan.Args = append(plan.Args, "-fps_mode:v", "passthrough", "-enc_time_base:v", "demux")
+		}
 		plan.RequiredEncoders = RequiredEncoders(plan.Args)
 	}
 	return plan

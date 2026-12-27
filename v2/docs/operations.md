@@ -86,6 +86,8 @@ Review the default H.265 + AAC adjacent rule before adding another profile. For 
 - **Deletion** requires a supported local filesystem, controlled mode and a pause. Inspect the exact list of names and sizes. A confirmation expires in five minutes, authorizes only that version and scope, and cannot be reused. A source removal includes tracked outputs. Removal of one output preserves the source. Deletion and expired backups require independent backups for recovery.
 - **Space accounting** separates current source bytes, signed historical change, adjacent files, retained copies and verified savings after cleanup. A planned reduction is not necessarily space returned to the filesystem. Byte totals travel as decimal strings and display in powers of 1024 from B through PB.
 
+See [Balanced HEVC — Compatibility & Quality](balanced-hevc.md) for the paused single-file comparison, monitor verification gates, migration and Jellyfin playback checks.
+
 ### Hardware encoding
 
 Upgrade the monitor and every worker together using the same build. The URL stays `/ws/runner/v2`. Both peers require frame version 3 and the `squeezarr.runner.v3` WebSocket subprotocol. Older peers cannot receive assignments. Back up the stopped catalog before upgrading. Migration 016 adds device, backend, encoder and exact selected plan to each new transcode attempt. Old attempts retain their original evidence.

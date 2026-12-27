@@ -87,6 +87,12 @@ func (m *Monitor) transcode(ctx context.Context, t store.Task, r config.Root, ro
 	}
 	before, err := m.inspect(ctx, source, t.Bytes, digest)
 	if err != nil {
+		if reason, ok := media.RejectedBy(err); ok {
+			if err := sameSource(r, t); err != nil {
+				return err
+			}
+			return m.DB.Reject(ctx, t, reason, 0)
+		}
 		if errors.Is(err, engine.ErrStorage) {
 			return storageFault{"root_unavailable"}
 		}
@@ -180,6 +186,9 @@ func (m *Monitor) inspect(ctx context.Context, f *os.File, size int64, digest st
 	if err := media.AttachPacketEvidence(&facts, evidence); err != nil {
 		return media.Facts{}, engine.ErrInvalidMedia
 	}
+	if err := m.inspection.ValidateVideo(ctx, f, facts); err != nil {
+		return media.Facts{}, err
+	}
 	facts.Bytes = size
 	facts.Digest = digest
 	return facts, nil
@@ -188,6 +197,9 @@ func (m *Monitor) inspect(ctx context.Context, f *os.File, size int64, digest st
 // Rebuild the selected arguments from the current typed profile and verified
 // metadata. The queue snapshot alone is not authority to execute FFmpeg.
 func (m *Monitor) revalidate(ctx context.Context, t store.Task, r config.Root, plan media.Plan, facts media.Facts) error {
+	if t.TestProfile != nil {
+		return m.revalidateTest(t, r, plan, facts)
+	}
 	settings, err := m.DB.Settings(ctx)
 	if err != nil {
 		return err
@@ -215,7 +227,8 @@ func (m *Monitor) encode(ctx context.Context, t store.Task, plan media.Plan, dig
 	defer stop()
 	if t.WorkerID != "local" {
 		return m.pool.Encode(ctx, t.WorkerID, remote.Job{
-			ID: t.ID, Lease: t.Lease, Session: t.WorkerSession, RootID: t.RootID,
+			OnTransfer: func() { _ = m.DB.Stage(ctx, t, store.Transferring) },
+			ID:         t.ID, Lease: t.Lease, Session: t.WorkerSession, RootID: t.RootID,
 			RelativePath: t.Path, ExpectedSHA256: digest, Plan: plan, MaxBytes: limit,
 		}, progress)
 	}
