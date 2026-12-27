@@ -164,6 +164,7 @@ func TestPhysicalGPU(t *testing.T) {
 		t.Fatal(c, err)
 	}
 	src := sampleMovie(t, e)
+	original := fileDigest(t, src)
 	before := decode(t, e, src)
 	for _, d := range c.Devices {
 		for _, f := range d.Formats {
@@ -181,7 +182,17 @@ func TestPhysicalGPU(t *testing.T) {
 				if err := out.Close(); err != nil {
 					t.Fatal(err)
 				}
-				after := decode(t, e, openSource(t, out.Name()))
+				candidate := openSource(t, out.Name())
+				after := decode(t, e, candidate)
+				if err := e.ValidateVideo(t.Context(), candidate, after); err != nil {
+					t.Fatal(err)
+				}
+				if d.Vendor == "AMD" && f.Encoder == "hevc_vaapi" {
+					checkAMDRemuxes(t, e, candidate, after)
+				}
+				if fileDigest(t, src) != original {
+					t.Fatal("source changed")
+				}
 				if err := media.Verify(plan, before, after); err != nil {
 					t.Fatal(err)
 				}
@@ -194,5 +205,39 @@ func TestPCIModel(t *testing.T) {
 	const db = "1002  AMD\n\t1234  Test A\n\t\t1234 abcd  Not the GPU\n8086  Intel\n\t1234  Test B\n"
 	if pciModel(strings.NewReader(db), "8086", "1234") != "Test B" || pciModel(strings.NewReader(db), "1002", "abcd") != "" {
 		t.Fatal("PCI vendor or model mismatch")
+	}
+}
+
+func TestTrialDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{media.RejectReason("hevc_sps_conflict"), "hevc_sps_conflict"},
+		{media.RejectReason("hevc_sps_invalid"), "hevc_sps_invalid"},
+		{media.RejectReason("frame_geometry"), "frame_geometry"},
+		{media.RejectReason("frame_format"), "frame_format"},
+		{errHardwareInit, "hardware_init"}, {errDevicePermission, HardwareBlocked},
+		{ErrIsolation, "isolation_unavailable"}, {context.DeadlineExceeded, "encoder_timeout"}, {ErrInvalidMedia, "decoder_failed"},
+		{media.RejectReason("unexpected/private"), "encoder_failed"}, {errors.New("sensitive text"), "encoder_failed"},
+	} {
+		if got := trialFailure(tc.err); got != tc.want || !trialReason(got) {
+			t.Fatal(got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		msg  string
+		want error
+	}{
+		{"Permission denied\namdgpu: drmGetDevice2 failed.\nNo usable encoding entrypoint", errHardwareInit},
+		{"Permission denied\namdgpu: drmGetDevice2 failed.\nEncode failure", ErrEncode},
+		{"Permission denied\namdgpu: drmGetDevice2 failed.\nCannot open input: Permission denied", ErrStorage},
+		{"Cannot open /dev/dri/renderD128: Permission denied", errDevicePermission},
+	} {
+		s := stderrSummary{gpu: true}
+		s.Write([]byte(tc.msg))
+		if got := s.classify(false, 1<<8); got != tc.want {
+			t.Fatal(got, tc.want)
+		}
 	}
 }

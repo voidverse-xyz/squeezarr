@@ -1,3 +1,20 @@
+import type { Strings } from "../locales/en.ts";
+
+export function formatDeviceFailure(value: string, t: Strings) {
+    const match = /^((?:h264|hevc|vp9|av1)_(?:vaapi|nvenc|qsv)):(8|10):([a-z0-9_]+)$/.exec(value);
+    const code = match?.[3] ?? value;
+    const reasons: Record<string, string> = t.gpuReasons;
+    const errors: Record<string, string> = t.errors;
+    const detail = Object.hasOwn(reasons, code)
+        ? reasons[code]
+        : match && Object.hasOwn(errors, code)
+          ? errors[code]
+          : t.preflightFailed;
+    if (!match) return detail;
+    const bits = match[2] === "8" ? "8" : "10";
+    return [match[1], t.profile.bits[bits], detail].join(" · ");
+}
+
 export type Locale = "en" | "es";
 
 export function formatColor(value: string, labels: { unknown: string; colorConflict: string }) {

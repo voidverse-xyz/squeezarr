@@ -2,6 +2,82 @@
 
 Follow the [test guide](testing.md) to repeat the checks. All encoding, replacement, rollback and migration exercises used generated data.
 
+## AMD VA-API packet headers
+
+The isolated physical checks used an AMD VanGogh GPU (AMD Custom GPU 0405), amdgpu, Mesa 26.2.4, FFmpeg 8.1.2 and Landlock ABI 11. Rootless Podman exposed one render node. UID 1000 already had read and write access. The checks image ran with dropped capabilities, no network, a read-only root and a private tmpfs. No library or production catalog was mounted.
+
+| Restricted preflight | Baseline at `3364cd5` | Packet-derived initialization |
+| --- | --- | --- |
+| H.264 8-bit | Pass | High, yuv420p |
+| HEVC 8-bit | `hevc_sps_conflict` | Main, yuv420p |
+| HEVC 10-bit | `hevc_sps_conflict` | Main 10, yuv420p10le |
+
+A disposable build logged the error at the actual failed trial. Both HEVC tests decoded two 1080-line frames. The [source analysis and field comparison](balanced-hevc.md#why-amd-can-fail-even-with-correct-dimensions) explain why the strict same-ID digest rejected them. AV1 and VP9 remained unavailable at both depths and reported `hardware_init`.
+
+### Header and permission experiments
+
+- For the aligned 1080p surface, display height was 1080 and coded height was 1088. Direct output had different definitions for SPS 0 despite the correct crop. Direct NUT also retained conflicting initialization data. With tee/NUT the device supplied the configuration. Independent parsing initially found a trailing zero on just the final hvcC PPS. Passing the copied video through the FFmpeg HEVC parser without metadata edits made the parameter sets byte-identical.
+- The synthetic MKV checks compare each hvcC VPS, SPS and PPS against every corresponding NAL in the length-prefixed packets. They require the headers before the first slice, follow PPS 0 to SPS 0 to VPS 0 and check the slice references. The short-GOP case carried four copies of each. Both hvc1 stream copies retained the three configuration NALs exactly and carried zero in-band copies. The suite checks the tag, color metadata, profile, pixel format, frame count, relative presentation timeline and SHA-256 of the decoded pixels after each remux.
+- A disposable trace attributed the standalone permission message to an attempted read of `/proc/cpuinfo`. The libdrm `drmGetDevice2` path tries to enumerate `/dev/dri` in `xf86drm.c`. Allowing just that directory read removed the DRM warning. Adding the CPU metadata read removed the other warning. The extracted header hashes were unchanged for both depths in all three runs. Neither grant ships. The producer has no scratch descriptor and the CPU muxer has no GPU access.
+
+A direct comparison of the two-frame QP 24 fixtures gave the following byte lengths at both depths. The exact VPS, SPS and PPS bytes in the corrected configuration match those in the baseline hardware packets. SHA-256 over all length-prefixed video packet data stayed identical across the change for each depth.
+
+| Location | VPS | SPS | PPS |
+| --- | ---: | ---: | ---: |
+| Baseline initialization | 34 | 46 | 7 |
+| Baseline packets | 34 | 44 | 6 |
+| Corrected initialization | 34 | 44 | 6 |
+| Corrected packets | 34 | 44 | 6 |
+
+In a separate 36-frame 1080p motion test, the native encoder reported `has_b_frames=0`. Specifying `-bf:v 0` produced identical compressed video hashes and file sizes at both QPs and depths. The trial found no compression or quality difference from the override. Keep the driver defaults and retest timing on other hardware.
+
+### Physical measurements
+
+The fixtures use synthetic motion and fine detail, silent E-AC-3 5.1, subtitles, a chapter and an attachment. The original file hash was checked after each case. The 8-bit HEVC template and its explicit 10-bit variant retain the 25% savings, 0.94 mean and 0.88 worst-window SSIM gates. H.264 uses an independent test profile. The quality metric uses the existing reference comparison with black and freeze checks.
+
+All 30 combinations passed. The 854 × 478 and 1280 × 720 variable-rate cases preserved 58 frames and the remaining fractional-rate cases preserved 72. HEVC used 896 × 480 for the nonstandard size, cropping 42 pixels on the right and 2 at the bottom. The 720p, 1440p and 2160p cases needed no cropping. The 1080p x265 CRF 22 control yielded 3,162,359 bytes with mean SSIM 0.99760 and worst window 0.99745.
+
+| Display | Source bytes | Encoder | QP | Output bytes | Saved | Mean SSIM | Worst window |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 854 × 478 | 935,038 | Main | 26 | 685,978 | 26.6% | 0.99661 | 0.99642 |
+| 854 × 478 | 935,038 | Main | 27 | 653,968 | 30.1% | 0.99617 | 0.99596 |
+| 854 × 478 | 935,038 | Main 10 | 26 | 689,965 | 26.2% | 0.99648 | 0.99629 |
+| 854 × 478 | 935,038 | Main 10 | 27 | 657,059 | 29.7% | 0.99607 | 0.99577 |
+| 854 × 478 | 935,038 | H.264 | 26 | 570,502 | 39.0% | 0.99269 | 0.99200 |
+| 854 × 478 | 935,038 | H.264 | 27 | 531,259 | 43.2% | 0.99156 | 0.99062 |
+| 1280 × 720 | 1,771,825 | Main | 26 | 1,256,075 | 29.1% | 0.99708 | 0.99698 |
+| 1280 × 720 | 1,771,825 | Main | 27 | 1,191,348 | 32.8% | 0.99673 | 0.99661 |
+| 1280 × 720 | 1,771,825 | Main 10 | 26 | 1,259,104 | 28.9% | 0.99699 | 0.99690 |
+| 1280 × 720 | 1,771,825 | Main 10 | 27 | 1,196,594 | 32.5% | 0.99660 | 0.99648 |
+| 1280 × 720 | 1,771,825 | H.264 | 26 | 1,007,417 | 43.1% | 0.99426 | 0.99392 |
+| 1280 × 720 | 1,771,825 | H.264 | 27 | 923,740 | 47.9% | 0.99319 | 0.99280 |
+| 1920 × 1080 | 4,316,284 | Main | 26 | 2,824,563 | 34.6% | 0.99720 | 0.99715 |
+| 1920 × 1080 | 4,316,284 | Main | 27 | 2,658,045 | 38.4% | 0.99684 | 0.99682 |
+| 1920 × 1080 | 4,316,284 | Main 10 | 26 | 2,831,573 | 34.4% | 0.99705 | 0.99702 |
+| 1920 × 1080 | 4,316,284 | Main 10 | 27 | 2,664,661 | 38.3% | 0.99673 | 0.99669 |
+| 1920 × 1080 | 4,316,284 | H.264 | 26 | 2,195,726 | 49.1% | 0.99452 | 0.99438 |
+| 1920 × 1080 | 4,316,284 | H.264 | 27 | 1,986,940 | 54.0% | 0.99370 | 0.99357 |
+| 2560 × 1440 | 7,073,574 | Main | 26 | 5,233,662 | 26.0% | 0.99757 | 0.99748 |
+| 2560 × 1440 | 7,073,574 | Main | 27 | 4,924,097 | 30.4% | 0.99728 | 0.99719 |
+| 2560 × 1440 | 7,073,574 | Main 10 | 26 | 5,241,674 | 25.9% | 0.99754 | 0.99745 |
+| 2560 × 1440 | 7,073,574 | Main 10 | 27 | 4,941,324 | 30.1% | 0.99722 | 0.99714 |
+| 2560 × 1440 | 7,073,574 | H.264 | 26 | 3,655,743 | 48.3% | 0.99513 | 0.99502 |
+| 2560 × 1440 | 7,073,574 | H.264 | 27 | 3,305,838 | 53.3% | 0.99415 | 0.99403 |
+| 3840 × 2160 | 16,091,233 | Main | 26 | 11,591,529 | 28.0% | 0.99753 | 0.99748 |
+| 3840 × 2160 | 16,091,233 | Main | 27 | 10,800,614 | 32.9% | 0.99721 | 0.99715 |
+| 3840 × 2160 | 16,091,233 | Main 10 | 26 | 11,611,117 | 27.8% | 0.99749 | 0.99744 |
+| 3840 × 2160 | 16,091,233 | Main 10 | 27 | 10,827,767 | 32.7% | 0.99714 | 0.99708 |
+| 3840 × 2160 | 16,091,233 | H.264 | 26 | 7,937,126 | 50.7% | 0.99484 | 0.99475 |
+| 3840 × 2160 | 16,091,233 | H.264 | 27 | 7,089,186 | 55.9% | 0.99380 | 0.99372 |
+
+QP 27 reduced the HEVC size further at each resolution, with a small SSIM decrease. The lowest HEVC savings were 25.9% and the weakest window scored 0.99577. Neither result justifies changing the template defaults.
+
+### Regression scope
+
+Both the release and checks targets built from the V2 Containerfile. Go formatting, vet, the TypeScript check, production web build, Prettier and 61 web tests passed. All 13 race-enabled Go packages passed with 286 top-level tests passing. The four opt-in skips were three external SMB integration checks and the large offline import rehearsal. The remote spool recovery cases passed with private tmpfs. A separate run without a render device reported no GPUs and passed 30 focused tests across the engine, media, scheduler and remote packages. No live SMB fault or production worker was exercised.
+
+Results are specific to these short patterns. Verify a longer disposable source on each driver, including seeking through multiple segments, metadata, subtitle and audio selection, and actual Jellyfin Web playback on Safari. Inspect the client mode and server remux log, check start, seek and resume, then visually inspect motion and dark scenes. Successful FFmpeg decoding cannot establish client compatibility. Other GPU families require their own physical trials.
+
 ## Balanced HEVC staging evidence
 
 The [balanced profile guide](balanced-hevc.md) covers the failure analysis, limitations and physical trial. The following measurements come from synthetic fixtures on Linux amd64 with FFmpeg 8.1.2. They calibrate initial regression gates and cannot predict hardware quality or client playback.
@@ -9,8 +85,8 @@ The [balanced profile guide](balanced-hevc.md) covers the failure analysis, limi
 - A three-second 1920 × 1080 H.264 High 23.976 fps BT.709 fixture with E-AC-3 5.1, subtitle, attachment and chapter passed the balanced checks using an explicit x265 CRF 22 software substitute. Size fell from 4,316,278 to 3,162,353 bytes (26.7%). Mean SSIM was 0.99760 and the weakest interval scored 0.99745.
 - At 320 × 180 the detailed pattern scored 0.99669, a fade 0.99241, static bars 0.99961 and matching black 1.00000. A heavily degraded CRF 51 sample scored 0.82436 and failed. Substituted black and frozen output failed independent checks. A simulated two-hour timeline retained a two-second bad interval despite a mean above 0.99.
 - The provisional 0.94 mean separates these good fixtures from the degraded one and is above the reported 0.9333 diagnostic sample. That earlier measurement compensated for wrong geometry and used different sampling. It cannot serve as a directly comparable baseline. The separate 0.88 short-window floor provides headroom for difficult scenes while catching severe localized loss. Review film grain, low light and fast motion before adopting either threshold.
-- Synthetic HEVC configuration and in-band SPS conflicts were rejected. Valid fractional-rate and variable-cadence Main and Main 10 fixtures passed at 1080p, with additional 720p, 1440p, 2160p and 854 × 478 coverage. The HLS test concatenates an hvc1 initialization fragment and the short synthetic media segment, then repeats the decoder and SPS checks. This does not exercise Jellyfin or Safari.
-- The single-file test ran against an isolated paused catalog, preserved the original, recorded an override, and required a separate replacement command before seven-day retention and rollback. Chromium exercised simulated AMD device selection and request data. Hardware-specific results and television playback still need physical testing.
+- Synthetic HEVC configuration and in-band SPS conflicts were rejected. Valid fractional-rate and variable-cadence Main and Main 10 fixtures passed at 1080p, with additional 720p, 1440p, 2160p and 854 × 478 coverage. The HLS test concatenates an hvc1 initialization fragment and all generated media segments, then repeats the decoder and SPS checks. This does not exercise Jellyfin or Safari.
+- The single-file test ran against an isolated paused catalog, preserved the original, recorded an override, and required a separate replacement command before seven-day retention and rollback. Chromium exercised simulated AMD device selection and request data. See the AMD results above for physical encoder coverage. Television playback still needs client testing.
 - The Home LAN crash lab selected a CPU fallback explicitly, verified all 480 HEVC 10-bit frames, and checked CRF and reference evidence in history. The shared-spool crash lab also preserved the original. On this host, two pre-existing worker ledger tests fail on Docker overlay scratch. The remote race suite passes with a private tmpfs scratch directory. Test the actual worker spool filesystem separately.
 
 ## SMB publication

@@ -37,7 +37,7 @@ func (g *selectedGPU) configure(args, env []string) ([]string, []string) {
 		}
 		init = append(init, "-filter_hw_device", context)
 		env = append(env, "MESA_SHADER_CACHE_DISABLE=true")
-		if g.device.Vendor == "AMD" && g.device.Driver == "amdgpu" {
+		if g.amdVAAPI() {
 			env = append(env, "LIBVA_DRIVER_NAME=radeonsi")
 		}
 	case "nvenc":

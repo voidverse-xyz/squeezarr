@@ -17,13 +17,14 @@ import (
 // never receives a real media path or any system credentials.
 func TestKernelEnforcesIsolation(t *testing.T) {
 	requireTools(t)
-	t.Run("software", func(t *testing.T) { checkIsolation(t, false) })
+	t.Run("software", func(t *testing.T) { checkIsolation(t, false, false) })
 	if os.Getenv("SQUEEZARR_TEST_AMD") == "1" {
-		t.Run("amd", func(t *testing.T) { checkIsolation(t, true) })
+		t.Run("amd", func(t *testing.T) { checkIsolation(t, true, false) })
+		t.Run("amd_pipe", func(t *testing.T) { checkIsolation(t, true, true) })
 	}
 }
 
-func checkIsolation(t *testing.T, amd bool) {
+func checkIsolation(t *testing.T, amd, pipe bool) {
 	dir := t.TempDir()
 	sourceName := filepath.Join(dir, "source")
 	otherName := filepath.Join(dir, "other")
@@ -44,6 +45,10 @@ func checkIsolation(t *testing.T, amd bool) {
 		cmd.Env = append(cmd.Env, "SQUEEZARR_TEST_AMD=1")
 	}
 	cmd.ExtraFiles = []*os.File{source, scratch}
+	if pipe {
+		cmd.Env = append(cmd.Env, "SQUEEZARR_PIPE_TEST=1")
+		cmd.ExtraFiles = cmd.ExtraFiles[:1]
+	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
@@ -54,7 +59,7 @@ func checkIsolation(t *testing.T, amd bool) {
 		}
 	}
 	b, err := os.ReadFile(scratch.Name())
-	if err != nil || string(b) != "permitted" {
+	if err != nil || pipe && len(b) != 0 || !pipe && string(b) != "permitted" {
 		t.Fatal("scratch write failed")
 	}
 }
@@ -81,13 +86,22 @@ func TestIsolationChild(t *testing.T) {
 			t.Fatal("missing AMD render node")
 		}
 	}
-	if err := confine("/usr/bin/ffmpeg", 2, 1024, selected); err != nil {
+	pipe := os.Getenv("SQUEEZARR_PIPE_TEST") == "1"
+	count, limit := 2, uint64(1024)
+	if pipe {
+		count, limit = 1, 0
+	}
+	if err := confine("/usr/bin/ffmpeg", count, limit, selected); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(sourceName); err != nil || string(b) != "unchanged" {
 		t.Fatal("missing read permission")
 	}
-	if err := os.WriteFile(scratchName, []byte("permitted"), 0600); err != nil {
+	if pipe {
+		if !selected.pipeOutput() || os.WriteFile(scratchName, []byte("unexpected"), 0600) == nil {
+			t.Fatal("unexpected output access")
+		}
+	} else if err := os.WriteFile(scratchName, []byte("permitted"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	source := filepath.Join(dir, "source")
@@ -239,4 +253,27 @@ func TestSimulatedGPUChild(t *testing.T) {
 			t.Errorf("%x %v", request, errno)
 		}
 	}
+}
+
+func TestRejectRegularGPUOutput(t *testing.T) {
+	if os.Getenv("SQUEEZARR_TEST_AMD") != "1" {
+		t.Skip("requires AMD render node")
+	}
+	for _, device := range discover() {
+		if device.device.Vendor != "AMD" || !device.accessible {
+			continue
+		}
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), self, launcher, "/usr/bin/ffmpeg", "1", "0", gpuLauncher, device.device.ID, "vaapi", "-version")
+		cmd.ExtraFiles = []*os.File{openSource(t, newScratch(t).Name())}
+		cmd.Stdout = newScratch(t)
+		if err := cmd.Run(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != isolationFailure {
+			t.Fatal("unexpected GPU launcher result", err)
+		}
+		return
+	}
+	t.Fatal("missing GPU")
 }

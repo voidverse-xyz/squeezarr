@@ -1,16 +1,7 @@
 import type { Device, EncoderFormat, Worker } from "@/api/contracts";
 import { Details } from "@/components/ui";
 import { translated, useLanguage } from "@/hooks/language";
-import { formatBytes } from "@/lib/format";
-
-function useDeviceFailure() {
-    const { t } = useLanguage();
-    return (code: string) => {
-        const [encoder, bits] = code.split(":");
-        if (bits === "8" || bits === "10") return encoder + " · " + t.profile.bits[bits];
-        return translated(t.gpuReasons, code) ?? code;
-    };
-}
+import { formatBytes, formatDeviceFailure } from "@/lib/format";
 
 export function EncoderFormats({ formats }: { formats: EncoderFormat[] }) {
     const { t } = useLanguage();
@@ -40,7 +31,6 @@ export function EncoderFormats({ formats }: { formats: EncoderFormat[] }) {
 
 export function DeviceCard({ worker, device }: { worker: Worker; device: Device }) {
     const { t, locale } = useLanguage();
-    const describeFailure = useDeviceFailure();
     const sample = worker.telemetry?.find((entry) => entry.id === device.id);
     const sessions = worker.sessions?.[device.id];
     const percent = (value?: number | null) =>
@@ -75,7 +65,7 @@ export function DeviceCard({ worker, device }: { worker: Worker; device: Device 
                         {t.gpuErrors} · {device.errors.length}
                     </summary>
                     {device.errors.map((code) => (
-                        <div key={code}>{describeFailure(code)}</div>
+                        <div key={code}>{formatDeviceFailure(code, t)}</div>
                     ))}
                 </details>
             )}

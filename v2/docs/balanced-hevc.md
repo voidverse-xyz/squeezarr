@@ -10,6 +10,28 @@ The previous image used FFmpeg 7.1.6. Inspection of that Debian source package c
 
 This is a plausible mechanism for the reported discrepancy. Confirming the production driver path would require the actual worker and driver traces. The cause of Safari's black playback remains unconfirmed. A player or remuxer can handle conflicting parameter sets differently. The synthetic hvc1 remux removed the extra SPS with this build, whereas the reported Jellyfin path retained it. Do not use remuxing as a repair. Keep or recover the original through the existing verified backup procedure. No upgrade rescans or repairs earlier results automatically.
 
+## Why AMD can fail even with correct dimensions
+
+A diagnostic build at `3364cd5` rejected both 1920 × 1080 AMD HEVC trials with `hevc_sps_conflict` in `spsStream.consume`. Both versions of SPS 0 described 1920 × 1088 with a bottom offset of 4 in 4:2:0 crop units, giving 1080 visible lines. Both frames decoded. The exact-package source analysis and the synthetic trace explain the remaining disagreement.
+
+| Field | FFmpeg initialization | AMD packets |
+| --- | ---: | ---: |
+| SPS length in bytes | 46 | 44 |
+| `max_transform_hierarchy_depth_inter` | 0 | 4 |
+| `max_transform_hierarchy_depth_intra` | 0 | 4 |
+| `bitstream_restriction_flag` | 1 | 0 |
+
+- FFmpeg 8.1.2 sets the global-header flag for muxers that require it in `fftools/ffmpeg_mux_init.c`. The VA-API encoder in `libavcodec/vaapi_encode.c` creates initialization data separately from the headers submitted for an IDR picture. `vaapi_encode_h265.c` uses the reported HEVC block capabilities for transform limits. `hw_base_encode_h265.c` writes the VUI restriction flag as 1.
+- Mesa 26.2.4 regenerates the VPS, SPS and PPS in `radeon_vcn_enc_encode_hevc_header` in `src/gallium/drivers/radeonsi/mm/radeon_vcn_enc.c`. In `radeon_vcn_enc_1_2.c`, `radeon_enc_write_sps_hevc` sets both transform limits to `log2_diff_max_min_luma_coding_block_size + 1`. The SPS writer in `src/gallium/drivers/radeonsi/mm/radeon_bitstream.c` clears the restriction flag. These values match the packet headers written for the actual slices. Transform limits affect decoding, so equal dimensions alone cannot make two definitions interchangeable.
+
+### How the worker constructs the output
+
+Only `hevc_vaapi` on a selected AMD `amdgpu` device takes this path. Preflight uses the same pipeline with two raw 1080p frames. A real job resolves stream selectors against a bounded metadata probe. A restricted hardware encoder sends selected video through a single tee/NUT slave. Direct NUT also requested global headers on this runtime. Tee keeps the encoder in packet-header mode and NUT carries timestamps. Default timing uses passthrough and the demuxer time base. No B-frame setting changes.
+
+A second restricted FFmpeg process reads the NUT packets and stream-copies video. FFmpeg derives initialization data from the complete device-generated parameter sets. The `hevc_metadata` bitstream filter runs without edits on these tracks so the last PPS in hvcC excludes an extra zero from Annex B framing. The muxer gets other tracks, chapters and metadata from the original file in the requested order. NUT cannot transport every subtitle or attachment codec. This costs another demux of the source for mixed media, but no second video encode or intermediate video file. Check bandwidth on network storage.
+
+The encoder receives a read-only source and a bounded anonymous pipe, with a zero regular-file size limit. Only the non-GPU muxer receives the private scratch descriptor and its normal size limit. Both run under Landlock and seccomp. A failure cancels the sibling, closes pipe ends and waits for both process groups. The monitor still validates decoded frames, compares the complete SPS digest per ID and checks the existing publication gates. The [physical tests](validation.md#amd-va-api-packet-headers) additionally compare VPS, SPS, PPS and slice references directly in the original and remuxed fixtures.
+
 ## Encoding policy
 
 The template uses hardware-only HEVC Main 8-bit, the input resolution, passthrough timestamps and the demuxer time base. It requires at least 25% savings and enables full reference scoring. A 30–50% reduction is a goal, never a prediction. An enabled copy of the template requests overwrite, which requires controlled publication. **Test this file** always creates a separate adjacent comparison on success. A failed comparison cannot be promoted.

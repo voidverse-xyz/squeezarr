@@ -33,15 +33,17 @@ const (
 )
 
 var (
-	ErrIsolation      = errors.New("media isolation unavailable (requires non-root Linux, Landlock ABI 3+, /proc and seccomp)")
-	ErrUnavailable    = errors.New("media tool unavailable")
-	ErrInvalidSource  = errors.New("expected a read-only regular source")
-	ErrInvalidScratch = errors.New("expected empty private write-only scratch")
-	ErrInvalidPlan    = errors.New("invalid media plan")
-	ErrInvalidMedia   = errors.New("media verification failed")
-	ErrEncode         = errors.New("encode failed")
-	ErrOutputLimit    = errors.New("media output limit reached")
-	ErrStorage        = errors.New("media storage unavailable")
+	ErrIsolation        = errors.New("media isolation unavailable (requires non-root Linux, Landlock ABI 3+, /proc and seccomp)")
+	ErrUnavailable      = errors.New("media tool unavailable")
+	ErrInvalidSource    = errors.New("expected a read-only regular source")
+	ErrInvalidScratch   = errors.New("expected empty private write-only scratch")
+	ErrInvalidPlan      = errors.New("invalid media plan")
+	ErrInvalidMedia     = errors.New("media verification failed")
+	ErrEncode           = errors.New("encode failed")
+	errHardwareInit     = fmt.Errorf("%w: hardware initialization", ErrEncode)
+	errDevicePermission = fmt.Errorf("%w: device permission", ErrUnavailable)
+	ErrOutputLimit      = errors.New("media output limit reached")
+	ErrStorage          = errors.New("media storage unavailable")
 )
 
 // Engine accepts operator configuration only. The zero value uses the binaries
@@ -108,17 +110,11 @@ func (e Engine) Encode(ctx context.Context, source, scratch *os.File, plan Plan,
 	if gpu != (device.id != "") || plan.DeviceID != device.id {
 		return ErrInvalidPlan
 	}
-	args := []string{"-nostdin", "-hide_banner", "-v", "error", "-xerror", "-nostats", "-progress", "pipe:1",
-		"-protocol_whitelist", "file", "-i", sourceName}
-	args = append(args, flags...)
-	// This can truncate only the empty, exclusively owned scratch inode. No
-	// permission to create files or to modify source media is granted.
-	args = append(args, "-f", plan.Format, "-y", scratchName)
 	ctx, cancel := context.WithTimeout(ctx, encodeTimeout)
 	defer cancel()
 	parser := progressParser{notify: progress}
 	lines := lineWriter{consume: parser.accept}
-	err = e.encodeCommand().encode(ctx, source, scratch, plan.MaxBytes, args, &lines, device)
+	err = e.encodeVideo(ctx, source, scratch, plan, device, flags, nil, &lines)
 	if err != nil {
 		return err
 	}
@@ -140,8 +136,9 @@ func (e Engine) Encode(ctx context.Context, source, scratch *os.File, plan Plan,
 }
 
 type command struct {
-	binary string
-	probe  bool
+	binary          string
+	probe           bool
+	pipeIn, pipeOut *os.File
 }
 
 func (e Engine) probeCommand() command {
@@ -234,6 +231,12 @@ func (c command) run(ctx context.Context, files []*os.File, limit int64, args []
 	cmd.ExtraFiles = files
 	output := checkedWriter{writer: stdout}
 	cmd.Stdout = &output
+	if c.pipeIn != nil {
+		cmd.Stdin = c.pipeIn
+	}
+	if c.pipeOut != nil {
+		cmd.Stdout = c.pipeOut
+	}
 	var diagnostic stderrSummary
 	cmd.Stderr = &diagnostic
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
@@ -264,6 +267,7 @@ func (c command) run(ctx context.Context, files []*os.File, limit int64, args []
 		return output.err
 	}
 	if err != nil || (c.probe && diagnostic.n != 0) {
+		diagnostic.gpu = len(args) > 0 && args[0] == gpuLauncher
 		return diagnostic.classify(c.probe, cmd.ProcessState.Sys().(syscall.WaitStatus))
 	}
 	return nil
@@ -272,6 +276,7 @@ func (c command) run(ctx context.Context, files []*os.File, limit int64, args []
 // stderr can contain private filenames and arbitrary metadata. Keep only a
 // short prefix for classification, and never forward raw tool text.
 type stderrSummary struct {
+	gpu  bool
 	data [8192]byte
 	n    int
 }
@@ -291,6 +296,19 @@ func (s *stderrSummary) classify(probe bool, status syscall.WaitStatus) error {
 		return ErrUnavailable
 	}
 	message := strings.ToLower(string(s.data[:s.n]))
+	if s.gpu {
+		// Mesa's optional CPU and DRM metadata probes can both fail under
+		// Landlock, even on successful encodes. Keep real storage errors.
+		message = strings.ReplaceAll(message, "permission denied\namdgpu: drmgetdevice2 failed.\n", "")
+		if strings.Contains(message, "permission denied") && (strings.Contains(message, "/dev/dri/") || strings.Contains(message, "/dev/nvidia") || strings.Contains(message, "device creation failed")) {
+			return errDevicePermission
+		}
+		for _, text := range []string{"device creation failed", "no usable encoding entrypoint", "no usable encoding profile", "failed to initialise vaapi", "failed to initialize", "error while opening encoder", "cannot load libcuda", "no va display"} {
+			if strings.Contains(message, text) {
+				return errHardwareInit
+			}
+		}
+	}
 	if strings.Contains(message, "file too large") {
 		return ErrOutputLimit
 	}

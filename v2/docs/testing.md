@@ -22,13 +22,34 @@ docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
 
 The regular suite simulates different vendors and GPU limits. It exercises sandbox policy in disposable children, CPU output and fallback with synthetic media, and scheduler and worker rejection of incompatible devices. Simulation cannot establish driver compatibility.
 
-For a physical DRM worker, set the [render node and numeric group](operations.md#hardware-encoding). Run the checks image with only the devices intended for this worker. Add `-e SQUEEZARR_TEST_AMD=1` on the previously verified AMD target to require H.264 and both HEVC depths and check device isolation. This also runs the 1080p balanced fixture at QP 26 and 27 on each mapped AMD GPU, requiring the requested device, quality, geometry, audio, metadata and savings checks.
+For a physical DRM worker, set the [render node and numeric group](operations.md#hardware-encoding). Run the checks image with only the devices intended for this worker. Add `-e SQUEEZARR_TEST_AMD=1` on the previously verified AMD target to require H.264 and both HEVC depths and check device isolation. This also runs the [AMD physical regression](#amd-physical-regression) on the selected device.
 
 ```sh
 docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
   --device="$SQUEEZARR_RENDER_NODE:$SQUEEZARR_RENDER_NODE:rw" --group-add "$SQUEEZARR_RENDER_GID" \
   -e SQUEEZARR_TEST_GPU=1 --entrypoint /checks/engine.test squeezarr-v2:checks -test.v
 ```
+
+### AMD physical regression
+
+Use both opt-ins for the AMD run. This rootless Podman example uses the V2 directory as its build context. Set `SQUEEZARR_RENDER_NODE` to the single approved render device. The host user must already have read and write access. Use `--group-add keep-groups` with a supporting runtime if access depends on supplementary host groups. Check the effective container UID and device permissions. A node already accessible to UID 1000 needs no additional group.
+
+```sh
+podman build --jobs=1 --format=docker --target checks -f Containerfile -t localhost/squeezarr-v2:checks .
+podman build --jobs=1 --format=docker --target release -f Containerfile -t localhost/squeezarr-v2:lab .
+podman run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+  --userns=keep-id --user=1000:1000 --read-only --tmpfs=/tmp:rw,nosuid,nodev,size=350m,mode=1777 \
+  --device="$SQUEEZARR_RENDER_NODE:$SQUEEZARR_RENDER_NODE:rw" \
+  -e SQUEEZARR_TEST_GPU=1 -e SQUEEZARR_TEST_AMD=1 localhost/squeezarr-v2:checks
+```
+
+`TestAMDMatrix` uses three-second H.264 High BT.709 motion fixtures at 24000/1001 with E-AC-3 5.1, subtitle, chapter, font attachment, title, language and disposition. The 1280 × 720 and 854 × 478 cases drop one frame in five without closing the time gaps. The other sizes are 1920 × 1080, 2560 × 1440 and 3840 × 2160. Each uses QP 26 and 27 for H.264 8-bit, HEVC Main and Main 10. The HEVC trials use the balanced thresholds and explicitly select the test depth. The installed template remains 8-bit. Allow several minutes on a small GPU.
+
+Check every package for race warnings and failures. Inspect `TestPreflight` for the exact device and verified profiles. The HEVC checks read hvcC and length-prefixed packet NALs independently, check slice references, compare every decoded frame timeline, and verify source hashes, quality, copied packets and metadata. They repeat the header and decoded-pixel comparisons after video stream copy to hvc1 MP4 and all fragments of an fMP4 HLS playlist using `hevc_mp4toannexb`. `TestAMDVerifiedRender` forces repeated keyframes. No player or network service runs in this suite. Follow the [client checks](balanced-hevc.md#migration-and-controlled-validation) separately.
+
+Run without the device and both opt-ins to check CPU-only behavior. Keep recovery tests intact. If a scratch filesystem produces worker ledger failures, record it and rerun with a fresh private tmpfs before attributing them to encoding.
+
+### Other hardware
 
 For NVIDIA replace the DRM device and group arguments with `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` on an isolated test host. Check the reported IDs, drivers, codecs and depths against the intended hardware. The opt-in suite requires at least one verified encoder and checks every advertised hardware format against a synthetic movie with audio and subtitles. Confirm that software children still cannot open the mapped devices. Repeat with each worker separately, then run a mixed pool with a disposable library and exercise a pinned GPU, concurrent encodes, a missing GPU and explicit CPU fallback. Check the selected encoder and device in attempt history and compare source hashes before and after testing.
 

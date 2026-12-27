@@ -1613,7 +1613,16 @@
           "driver": {"type": "string"},
           "limit": {"type": "integer", "minimum": 1, "maximum": 64},
           "formats": {"type": "array", "items": {"$ref": "#/components/schemas/EncoderFormat"}},
-          "errors": {"type": "array", "items": {"type": "string"}}
+          "errors": {
+            "type": "array",
+            "maxItems": 32,
+            "uniqueItems": true,
+            "description": "Device status or encoder:depth:reason for a failed hardware trial. At most one failure per encoder and depth. Verified formats cannot also be failures.",
+            "items": {
+              "type": "string",
+              "pattern": "^(device_access_blocked|isolation_unavailable|probe_timeout|(av1|vp9|hevc|h264)_(vaapi|qsv|nvenc):(8|10):(hevc_sps_conflict|hevc_sps_invalid|wrong_hevc_profile|frame_geometry|frame_format|frame_color|frame_timing|frame_verification|hardware_init|device_access_blocked|isolation_unavailable|encoder_timeout|decoder_failed|encoder_failed|storage_failed|tool_unavailable|output_limit))$"
+            }
+          }
         }
       },
       "Telemetry": {

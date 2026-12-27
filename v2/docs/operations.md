@@ -112,6 +112,17 @@ Map each additional approved render node at the same container path and add its 
 
 **Workers** lists the discovered devices and successful trials. During startup the worker tries each supported encoder at 8 bits and, except H.264, 10 bits. Each trial uses the job sandbox, then decodes two frames and checks codec, pixel format, profile and depth. Driver support varies by model and distribution. A failed trial or missing runtime leaves that combination unavailable. CPU verification remains independent. Discovery is limited to 16 devices per worker. Each hardware trial has a four-second timeout within a shared 25-second GPU budget and the 45-second startup budget. Check individual failures before relying on a GPU. Recreate the worker after driver or mapping changes.
 
+Expand **Hardware checks that failed** on the device in **Workers**. Each failed trial identifies the encoder, bit depth and localized reason. A device-wide failure can also indicate lack of access, insufficient isolation or exhaustion of the shared probe budget. Monitor and worker versions must match. A worker sends only validated codes, such as `hevc_vaapi:10:hevc_sps_conflict`. Unknown reasons, duplicate trials and claims of both success and failure for one format fail enrollment.
+
+| Reported condition | Action |
+| --- | --- |
+| Device access or isolation | Confirm the selected render node, effective worker groups, Landlock ABI and normal seccomp policy. Keep other nodes inaccessible. |
+| Encoder initialization, timeout or missing tool | Verify the mapped GPU supports that format, check driver and image versions, then repeat isolated checks without competing jobs. |
+| HEVC header conflict, invalid SPS, decoder, format or frame failure | Leave the failed format unavailable. Run the [physical fixture suite](testing.md#amd-physical-regression) with the same build. Never bypass verification or rely on a player remux to repair the file. |
+| Storage or output limit | Check private scratch availability and the output budget. Preserve the source and use normal journal recovery. |
+
+On AMD with `amdgpu`, HEVC uses a [video pipe and restricted remuxer](balanced-hevc.md#how-the-worker-constructs-the-output). Allow for a second reader of mixed-track sources and an extra FFmpeg process per active HEVC slot. The selected GPU, profile policy and slot accounting stay the same. Optional CPU metadata and DRM enumeration probes can fail even when the sandboxed encode succeeds. The physical checks required no permission expansion. Avoid adding access to unrelated DRM nodes or host metadata to suppress those warnings.
+
 **Profiles** keeps custom options and the existing AMD template. For a portable profile select the output codec, bit depth and one policy. Universal profiles map every input stream, copy non-video streams and set the video format explicitly. The existing safeguards still reject unsafe cover-art conversion or incompatible output. Preview the rule and disable overlapping profiles before enabling it.
 
 - **Auto** permits both GPU and CPU and prefers an available compatible GPU. Either is a primary assignment.

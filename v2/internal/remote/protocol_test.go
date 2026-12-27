@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 	"squeezarr/v2/internal/engine"
+	"squeezarr/v2/internal/media"
 )
 
 func TestTransportConfiguration(t *testing.T) {
@@ -284,5 +285,25 @@ func TestMonitorLeaseStateMachine(t *testing.T) {
 	pulse.Sequence++
 	if send("heartbeat", pulse) {
 		t.Fatal("revived expired lease")
+	}
+}
+
+func TestHardwareFailureHandshake(t *testing.T) {
+	h := newLab(t, nil).instance(t).hello
+	c := &h.Capabilities
+	c.LandlockABI = 5
+	c.HardwareStatus = engine.HardwareVerified
+	c.Encoders = append(c.Encoders, "hevc_vaapi")
+	c.Devices = []media.Device{{ID: "drm-test", Limit: 1, Vendor: "AMD", Formats: []media.Format{{Encoder: "hevc_vaapi", Backend: "vaapi", Profile: "Main", BitDepth: 8, PixelFormat: "yuv420p"}}}}
+	const failure = "hevc_vaapi:10:hevc_sps_conflict"
+	c.Devices[0].Errors = []string{failure}
+	if !h.valid(defaultVersion) {
+		t.Fatalf("valid report rejected %+v", h)
+	}
+	for _, extra := range []string{failure, "hevc_vaapi:10:encoder_timeout", "hevc_vaapi:8:encoder_failed", "hevc_vaapi:12:decoder_failed", "h264_vaapi:10:encoder_failed", "h264_vaapi:8:hevc_sps_invalid", "hevc_qsv:8:encoder_failed", "av1_vaapi:8:private/path", "libx265:10:decoder_failed", "vp9_vaapi:8", "vp9_vaapi:8:encoder_timeout:extra"} {
+		c.Devices[0].Errors = []string{failure, extra}
+		if h.valid(defaultVersion) {
+			t.Fatal("accepted invalid diagnostics", extra)
+		}
 	}
 }

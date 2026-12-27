@@ -63,17 +63,8 @@ func (c Capabilities) ValidEncoders() bool {
 			return false
 		}
 		status = HardwareFailed
-		for i, msg := range d.Errors {
-			if slices.Contains(d.Errors[:i], msg) {
-				return false
-			}
-			if msg == "probe_timeout" {
-				continue
-			}
-			encoder, depth, ok := strings.Cut(msg, ":")
-			if !ok || media.Backend(encoder) == "cpu" || depth != "8" && depth != "10" {
-				return false
-			}
+		if !validFailures(d) {
+			return false
 		}
 		if !c.validFormats(d.Formats, &d, hardware) {
 			return false
@@ -99,6 +90,47 @@ func (c Capabilities) ValidEncoders() bool {
 	return video
 }
 
+// Only stable reason codes cross the worker boundary. One failed trial is
+// identified by encoder and depth, irrespective of its reported reason.
+func validFailures(d media.Device) bool {
+	seen := map[string]bool{}
+	for _, msg := range d.Errors {
+		if msg == "probe_timeout" && !seen[msg] {
+			seen[msg] = true
+			continue
+		}
+		encoder, rest, _ := strings.Cut(msg, ":")
+		depth, reason, _ := strings.Cut(rest, ":")
+		key := encoder + ":" + depth
+		if seen[key] || !deviceEncoder(d, media.Backend(encoder)) ||
+			(depth != "8" && (depth != "10" || media.Codec(encoder) == "h264")) || !trialReason(reason) {
+			return false
+		}
+		if (reason == "hevc_sps_conflict" || reason == "hevc_sps_invalid" || reason == "wrong_hevc_profile") && media.Codec(encoder) != "hevc" {
+			return false
+		}
+		seen[key] = true
+	}
+	for _, f := range d.Formats {
+		if seen[f.Encoder+":"+strconv.Itoa(f.BitDepth)] {
+			return false
+		}
+	}
+	return true
+}
+
+func deviceEncoder(d media.Device, backend string) bool {
+	switch backend {
+	case "nvenc":
+		return d.Vendor == "NVIDIA" && !strings.HasPrefix(d.ID, "drm-")
+	case "qsv":
+		return d.Vendor == "Intel" && !strings.HasPrefix(d.ID, "nvidia-")
+	case "vaapi":
+		return !strings.HasPrefix(d.ID, "nvidia-")
+	}
+	return false
+}
+
 func (c Capabilities) validFormats(formats []media.Format, d *media.Device, names map[string]bool) bool {
 	if len(formats) > 32 {
 		return false
@@ -113,16 +145,8 @@ func (c Capabilities) validFormats(formats []media.Format, d *media.Device, name
 		if seen[k] || !media.ValidFormat(f) || !slices.Contains(c.Encoders, f.Encoder) || (d == nil) != (f.Backend == "cpu") {
 			return false
 		}
-		if d != nil {
-			if f.Backend == "qsv" && d.Vendor != "Intel" || f.Backend == "nvenc" && d.Vendor != "NVIDIA" {
-				return false
-			}
-			if strings.HasPrefix(d.ID, "nvidia-") && f.Backend != "nvenc" || strings.HasPrefix(d.ID, "drm-") && f.Backend == "nvenc" {
-				return false
-			}
-			if slices.Contains(d.Errors, f.Encoder+":"+strconv.Itoa(f.BitDepth)) {
-				return false
-			}
+		if d != nil && !deviceEncoder(*d, f.Backend) {
+			return false
 		}
 		seen[k] = true
 		names[f.Encoder] = true

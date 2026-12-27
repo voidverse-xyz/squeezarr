@@ -39,7 +39,7 @@ func TestAMDVerifiedRender(t *testing.T) {
 	} {
 		t.Run(tc.encoder+"_"+tc.format, func(t *testing.T) {
 			p := media.Builtins()[0]
-			p.Flags = "-map 0 -c copy -c:v " + tc.encoder + " -pix_fmt:v " + tc.format + " -qp 24"
+			p.Flags = "-map 0 -c copy -c:v " + tc.encoder + " -pix_fmt:v " + tc.format + " -qp 24 -g:v 24"
 			plan, err := media.BuildPlan(p, "fixture.mkv", before)
 			if err != nil {
 				t.Fatal(err)
@@ -55,7 +55,14 @@ func TestAMDVerifiedRender(t *testing.T) {
 			if err := output.Close(); err != nil {
 				t.Fatal(err)
 			}
-			after := decode(t, e, openSource(t, output.Name()))
+			candidate := openSource(t, output.Name())
+			after := decode(t, e, candidate)
+			if err := e.ValidateVideo(t.Context(), candidate, after); err != nil {
+				t.Fatal(err)
+			}
+			if tc.encoder == "hevc_vaapi" {
+				checkAMDRemuxes(t, e, candidate, after)
+			}
 			if last.Frame != 75 || len(after.Streams) != 3 {
 				t.Fatalf("frames %v, streams %v", last.Frame, len(after.Streams))
 			}

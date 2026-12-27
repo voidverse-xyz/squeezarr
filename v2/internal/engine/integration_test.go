@@ -195,3 +195,46 @@ func TestCancellationDuringExecution(t *testing.T) {
 		t.Fatalf("cancel result %v", err)
 	}
 }
+
+// Exercise backpressure and shutdown with a never-ending CPU producer.
+// No GPU or large input is needed to fail either side of the real pipe.
+func TestVideoPipeStopsBothChildren(t *testing.T) {
+	requireTools(t)
+	produce := []string{"-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90", "-c:v", "rawvideo", "-threads", "1", "-f", "nut", "pipe:1"}
+	consume := []string{"-nostdin", "-v", "error", "-progress", "pipe:1", "-protocol_whitelist", "pipe", "-f", "nut", "-i", "pipe:0", "-c", "copy", "-f", "nut", "-y", scratchName}
+	for _, tc := range []struct {
+		name       string
+		video, mux []string
+		want       error
+	}{
+		{"producer", []string{"-invalid"}, consume, ErrEncode},
+		{"consumer", produce, []string{"-invalid"}, ErrEncode},
+		{"early_close", produce, []string{"-version"}, ErrEncode},
+		{"cancel", produce, consume, context.Canceled},
+		{"limit", produce, consume, ErrOutputLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			limit := int64(1024)
+			if tc.want == context.Canceled {
+				tc.mux = append(append([]string{}, consume[:len(consume)-4]...), "-f", "null", "-")
+			}
+			lines := lineWriter{consume: func(line string) error {
+				if tc.want == context.Canceled && line == "progress=continue" {
+					cancel()
+				}
+				return nil
+			}}
+			src := openSource(t, newScratch(t).Name())
+			out := newScratch(t)
+			err := (Engine{}).encodeCommand().pipeVideo(ctx, src, out, limit, tc.video, tc.mux, &lines)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("expected %v, got %v", tc.want, err)
+			}
+			if info, err := out.Stat(); err != nil || info.Size() > limit {
+				t.Fatal("scratch limit exceeded", err)
+			}
+		})
+	}
+}

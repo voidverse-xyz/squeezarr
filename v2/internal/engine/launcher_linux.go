@@ -56,7 +56,7 @@ func Launch() int {
 		}
 		args = []string{"-q", "-x", "-i", selected.uuid}
 	} else if args[0] == gpuLauncher {
-		if count != 2 || len(args) < 4 {
+		if (count != 2 && count != 1) || len(args) < 4 {
 			return execFailure
 		}
 		selected, err = (hardware{id: args[1], backend: args[2]}).selectGPU()
@@ -127,7 +127,8 @@ func restrictFiles(tool string, files int, selected *selectedGPU) error {
 	}
 	rights := uint64(filesystemRights)
 	if selected != nil {
-		if abi < 5 || files != 2 && !(files == 0 && tool == nvidiaSMI && selected.backend == "nvenc") {
+		pipe := files == 1 && selected.pipeOutput()
+		if abi < 5 || files != 2 && !pipe && !(files == 0 && tool == nvidiaSMI && selected.backend == "nvenc") {
 			return ErrIsolation
 		}
 		rights |= unix.LANDLOCK_ACCESS_FS_IOCTL_DEV

@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -227,14 +228,21 @@ func remuxHVC1(t *testing.T, e Engine, src *os.File) *os.File {
 func hlsMedia(t *testing.T, src *os.File) *os.File {
 	t.Helper()
 	dir := t.TempDir()
-	cmd := exec.CommandContext(t.Context(), "/usr/bin/ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", src.Name(), "-map", "0:v:0", "-c", "copy", "-bsf:v", "hevc_mp4toannexb", "-tag:v", "hvc1", "-hls_segment_type", "fmp4", "-hls_time", "1", "-f", "hls", "video.m3u8")
+	cmd := exec.CommandContext(t.Context(), "/usr/bin/ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", src.Name(), "-map", "0:v:0", "-c", "copy", "-bsf:v", "hevc_mp4toannexb", "-tag:v", "hvc1", "-hls_segment_type", "fmp4", "-hls_time", "1", "-hls_list_size", "0", "-f", "hls", "video.m3u8")
 	cmd.Dir = dir
 	if data, err := cmd.CombinedOutput(); err != nil {
 		t.Fatal(err, string(data))
 	}
 	out := newScratch(t)
-	for _, part := range []string{"init.mp4", "video0.m4s"} {
+	for n := -1; ; n++ {
+		part := fmt.Sprintf("video%d.m4s", n)
+		if n < 0 {
+			part = "init.mp4"
+		}
 		data, err := os.ReadFile(filepath.Join(dir, part))
+		if n > 0 && os.IsNotExist(err) {
+			break
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -249,4 +257,41 @@ func hlsMedia(t *testing.T, src *os.File) *os.File {
 		t.Fatal(err)
 	}
 	return openSource(t, out.Name())
+}
+
+// Original AMD preflight. Same ID, geometry and depth, but the driver's
+// transform hierarchy limits and VUI differ from FFmpeg's global header.
+func TestConflictingTransformHierarchy(t *testing.T) {
+	for depth, fixture := range map[int]string{
+		8:  "AAAAAUIBAQFgAAADALAAAAMAAAMAeKADwIARB8uJLkk2iaAgAAADACAAAAMDOvhAIIAAAAABQgEBAWAAAAMAsAAAAwAAAwB4oAPAgBEHy4kuSQpWiaAgAAADACAAAAMDOIA=",
+		10: "AAAAAUIBAQIgAAADALAAAAMAAAMAeKADwIARB8rYkuSTaJoCAAADAAIAAAMAM6+EAggAAAABQgEBAiAAAAMAsAAAAwAAAwB4oAPAgBEHytiS5JClaJoCAAADAAIAAAMAM4g=",
+	} {
+		data, err := base64.StdEncoding.DecodeString(fixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nal1, nal2, found := bytes.Cut(data[4:], []byte{0, 0, 0, 1})
+		a, id, valid := parseSPS(nal1)
+		b, other, ok := parseSPS(nal2)
+		if !found || !ok || !valid || a != b || id != other || a.height != 1088 || a.bottom != 8 || a.depth != depth {
+			t.Fatal("bad fixture", a, b)
+		}
+		for _, tc := range []struct {
+			bytes []byte
+			bits  int
+			want  string
+		}{
+			{data, depth, "hevc_sps_conflict"}, {data[:4+len(nal1)], depth, ""}, {data[:4+len(nal1)], 18 - depth, "hevc_sps_conflict"},
+			{data[:16], depth, "hevc_sps_invalid"}, {nil, depth, "hevc_sps_invalid"},
+		} {
+			parser := spsStream{track: media.Stream{Width: 1920, Height: 1080, BitDepth: tc.bits}}
+			_, err := parser.Write(tc.bytes)
+			if err == nil {
+				err = parser.finish()
+			}
+			if code, _ := media.RejectedBy(err); code != tc.want || (tc.want == "") != (err == nil) {
+				t.Fatal(tc.want, err)
+			}
+		}
+	}
 }

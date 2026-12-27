@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fileName, formatBytes, formatColor, formatDate, formatDuration, formatReduction } from "../src/lib/format.ts";
+import {
+    fileName,
+    formatBytes,
+    formatDeviceFailure,
+    formatColor,
+    formatDate,
+    formatDuration,
+    formatReduction,
+} from "../src/lib/format.ts";
 import { link, pages, route } from "../src/lib/routes.ts";
 import { read, write } from "../src/lib/storage.ts";
 import { en } from "../src/locales/en.ts";
@@ -93,4 +101,19 @@ test("both languages have identical non-empty interface keys", () => {
 test("storage access is optional", () => {
     assert.equal(read("sessionStorage", "key"), null);
     assert.doesNotThrow(() => write("localStorage", "lang", "es"));
+});
+
+test("hardware failures show the trial and localized reason without arbitrary messages", () => {
+    for (const t of [en, es]) {
+        const prefix = "hevc_vaapi · " + t.profile.bits["10"] + " · ";
+        for (const code of ["hevc_sps_conflict", "hevc_sps_invalid", "frame_geometry", "frame_format"]) {
+            assert.equal(formatDeviceFailure("hevc_vaapi:10:" + code, t), prefix + t.errors[code]);
+        }
+        for (const [code, detail] of Object.entries(t.gpuReasons)) {
+            assert.equal(formatDeviceFailure("hevc_vaapi:10:" + code, t), prefix + detail);
+        }
+        assert.equal(formatDeviceFailure("device_access_blocked", t), t.gpuReasons.device_access_blocked);
+        assert.equal(formatDeviceFailure("hevc_vaapi:10:/private", t), t.preflightFailed);
+        assert.equal(formatDeviceFailure("constructor", t), t.preflightFailed);
+    }
 });

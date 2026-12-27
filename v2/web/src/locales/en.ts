@@ -248,6 +248,13 @@ export const en = {
     sessions: "Active sessions / limit",
     gpuErrors: "Hardware checks that failed",
     gpuReasons: {
+        hardware_init: "The driver could not initialize this hardware encoder.",
+        encoder_timeout: "The encoder test timed out.",
+        decoder_failed: "The test video could not be decoded.",
+        encoder_failed: "The test encode failed.",
+        storage_failed: "Test storage is unavailable.",
+        tool_unavailable: "A required media tool or device is unavailable.",
+        output_limit: "The test output exceeded the size limit.",
         device_access_blocked: "The worker cannot access this device.",
         probe_timeout: "The hardware test timed out.",
         isolation_unavailable: "The installed sandbox cannot isolate this GPU.",

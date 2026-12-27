@@ -254,6 +254,13 @@ export const es: Strings = {
     sessions: "Sesiones activas / límite",
     gpuErrors: "Pruebas de hardware fallidas",
     gpuReasons: {
+        hardware_init: "El controlador no pudo iniciar este codificador de hardware.",
+        encoder_timeout: "Se agotó el tiempo de la prueba del codificador.",
+        decoder_failed: "No se pudo decodificar el vídeo de prueba.",
+        encoder_failed: "Falló la codificación de prueba.",
+        storage_failed: "El almacenamiento de prueba no está disponible.",
+        tool_unavailable: "Una herramienta multimedia o un dispositivo necesario no está disponible.",
+        output_limit: "El resultado de la prueba superó el límite de tamaño.",
         device_access_blocked: "El nodo no puede acceder a este dispositivo.",
         probe_timeout: "Se agotó el tiempo de la prueba de hardware.",
         isolation_unavailable: "El sistema de aislamiento no es compatible con esta GPU.",

@@ -161,7 +161,7 @@ func (c *Capabilities) checkHardware(ctx context.Context, devices []gpu, probe f
 					err := probe(trial, test, &format)
 					cancel()
 					if err != nil {
-						d.Errors = append(d.Errors, fmt.Sprintf("%s:%d", name, depth))
+						d.Errors = append(d.Errors, fmt.Sprintf("%s:%d:%s", name, depth, trialFailure(err)))
 						continue
 					}
 					c.advertise(name)
@@ -174,6 +174,41 @@ func (c *Capabilities) checkHardware(ctx context.Context, devices []gpu, probe f
 			}
 		}
 		c.Devices = append(c.Devices, d)
+	}
+}
+
+func trialReason(code string) bool {
+	switch code {
+	case "hevc_sps_conflict", "hevc_sps_invalid", "wrong_hevc_profile", "frame_geometry", "frame_format", "frame_color", "frame_timing", "frame_verification",
+		"hardware_init", "device_access_blocked", "isolation_unavailable", "encoder_timeout", "decoder_failed", "encoder_failed", "storage_failed", "tool_unavailable", "output_limit":
+		return true
+	}
+	return false
+}
+
+func trialFailure(err error) string {
+	if code, ok := media.RejectedBy(err); ok && trialReason(code) {
+		return code
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "encoder_timeout"
+	case errors.Is(err, ErrIsolation):
+		return "isolation_unavailable"
+	case errors.Is(err, errDevicePermission):
+		return HardwareBlocked
+	case errors.Is(err, errHardwareInit):
+		return "hardware_init"
+	case errors.Is(err, ErrUnavailable):
+		return "tool_unavailable"
+	case errors.Is(err, ErrStorage):
+		return "storage_failed"
+	case errors.Is(err, ErrOutputLimit):
+		return "output_limit"
+	case errors.Is(err, ErrInvalidMedia):
+		return "decoder_failed"
+	default:
+		return "encoder_failed"
 	}
 }
 
@@ -231,23 +266,27 @@ func (e Engine) testEncoder(ctx context.Context, test sample, observed *media.Fo
 	if err != nil {
 		return ErrStorage
 	}
-	args := append([]string{"-nostdin", "-v", "error", "-xerror", "-filter_threads", "1"}, format...)
-	args = append(args, "-i", sourceName)
-	if test.depth > 0 {
-		flags, hardware, err := media.EncoderArgs(media.VideoFlags(test.encoder, test.depth))
-		if err != nil || hardware != gpu {
+	const limit = 4 << 20
+	if gpu {
+		typed := append([]string{"-map", "0", "-c", "copy"}, media.VideoFlags(test.encoder, test.depth)...)
+		plan := Plan{DeviceID: test.device.id, Flags: typed, MaxBytes: limit, Format: "matroska"}
+		flags, hardware, parseErr := media.EncoderArgs(typed)
+		if parseErr != nil || !hardware {
 			scratch.Close()
 			return ErrInvalidPlan
 		}
-		args = append(args, flags...)
-		if !gpu {
-			args = append(args, "-threads", "1")
-		}
+		err = e.encodeVideo(ctx, source, scratch, plan, test.device, flags, format, io.Discard)
 	} else {
-		args = append(args, "-c", test.encoder, "-threads", "1")
+		args := append([]string{"-nostdin", "-v", "error", "-xerror", "-filter_threads", "1"}, format...)
+		args = append(args, "-i", sourceName)
+		if test.depth > 0 {
+			args = append(args, media.VideoFlags(test.encoder, test.depth)...)
+		} else {
+			args = append(args, "-c", test.encoder)
+		}
+		args = append(args, "-threads", "1", "-f", "matroska", "-y", scratchName)
+		err = e.encodeCommand().run(ctx, []*os.File{source, scratch}, limit, args, io.Discard)
 	}
-	args = append(args, "-f", "matroska", "-y", scratchName)
-	err = e.encodeCommand().encode(ctx, source, scratch, 4<<20, args, io.Discard, test.device)
 	closeErr := scratch.Close()
 	if err != nil {
 		return err
@@ -282,14 +321,26 @@ func (e Engine) testEncoder(ctx context.Context, test sample, observed *media.Fo
 	}
 	if test.depth != 0 {
 		facts, err := media.ParseProbe(rawReport)
-		if err != nil || facts.Width != width || facts.Height != height {
+		if err != nil {
 			return ErrInvalidMedia
+		}
+		if facts.Width != width || facts.Height != height {
+			return media.RejectReason("frame_geometry")
 		}
 		if err := e.ValidateVideo(ctx, encoded, facts); err != nil {
 			return err
 		}
 		*observed = media.Format{Encoder: test.encoder, Backend: media.Backend(test.encoder), BitDepth: test.depth, PixelFormat: track.PixelFormat, Profile: track.Profile}
-		if track.Frames != 2 || !media.ValidFormat(*observed) {
+		if track.Frames != 2 {
+			return media.RejectReason("frame_verification")
+		}
+		if facts.BitDepth != test.depth || (test.depth == 8 && track.PixelFormat != "yuv420p") || (test.depth == 10 && track.PixelFormat != "yuv420p10le") {
+			return media.RejectReason("frame_format")
+		}
+		if !media.ValidFormat(*observed) {
+			if test.codec == "hevc" {
+				return media.RejectReason("wrong_hevc_profile")
+			}
 			return ErrInvalidMedia
 		}
 	}

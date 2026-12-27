@@ -217,3 +217,16 @@ func TestRejectionFiltersAndExactSavings(t *testing.T) {
 		t.Fatal("message text mistaken for rejection")
 	}
 }
+
+func TestRejectWrongHEVCProfile(t *testing.T) {
+	plan, in, out := testReports(t)
+	plan.Acceleration = &Acceleration{Mode: "hardware", Codec: "hevc", BitDepth: 10}
+	out.Streams[0].Profile = "Main"
+	if code, _ := RejectedBy(Verify(plan, in, out)); code != "wrong_hevc_profile" {
+		t.Fatal(code)
+	}
+	out.Streams[0].Profile = "Main 10"
+	if err := Verify(plan, in, out); err != nil {
+		t.Fatal(err)
+	}
+}

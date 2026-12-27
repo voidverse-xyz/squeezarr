@@ -54,10 +54,8 @@ func TestVisualFixtures(t *testing.T) {
 	}
 }
 
-// The CPU reference is independent of the opt-in physical VA-API trials.
-func TestBalancedReference(t *testing.T) {
-	requireTools(t)
-	e := Engine{}
+func balancedSource(t *testing.T, e Engine, size string, variable bool) (*os.File, media.Facts) {
+	t.Helper()
 	dir := t.TempDir()
 	name := filepath.Join(dir, "source.mkv")
 	sub, meta, note := filepath.Join(dir, "caption.srt"), filepath.Join(dir, "chapters"), filepath.Join(dir, "note.ttf")
@@ -66,11 +64,15 @@ func TestBalancedReference(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	filter := ""
+	if variable {
+		filter = ",select=not(eq(mod(n\\,5)\\,2))"
+	}
 	cmd := exec.CommandContext(t.Context(), "/usr/bin/ffmpeg", "-v", "error", "-nostdin",
-		"-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24000/1001:duration=3,setparams=color_trc=bt709:color_primaries=bt709:colorspace=bt709",
+		"-f", "lavfi", "-i", "testsrc2=size="+size+":rate=24000/1001:duration=3"+filter+",setparams=color_trc=bt709:color_primaries=bt709:colorspace=bt709",
 		"-f", "lavfi", "-i", "anullsrc=r=48000:cl=5.1:d=3", "-i", sub, "-i", meta,
 		"-map", "0:v", "-map", "1:a", "-map", "2:s", "-map_chapters", "3", "-c:v", "libx264", "-threads", "2", "-profile:v", "high",
-		"-crf", "14", "-color_trc", "bt709", "-color_primaries", "bt709", "-colorspace", "bt709",
+		"-fps_mode:v", "passthrough", "-metadata:s:v", "title=Motion", "-metadata:s:v", "language=eng", "-disposition:v", "default", "-crf", "14", "-color_trc", "bt709", "-color_primaries", "bt709", "-colorspace", "bt709",
 		"-c:a", "eac3", "-c:s", "copy", "-attach", note, "-metadata:s:t", "mimetype=application/x-truetype-font", name)
 	if data, err := cmd.CombinedOutput(); err != nil {
 		t.Fatal(err, string(data))
@@ -80,48 +82,75 @@ func TestBalancedReference(t *testing.T) {
 	if len(before.Chapters) != 1 || len(before.Streams) != 4 || before.Streams[1].Channels != 6 || before.Streams[1].Codec != "eac3" {
 		t.Fatal(before)
 	}
-	var p media.Profile
-	for _, template := range media.Templates() {
-		if template.ID == "balanced-hevc" {
-			p = template
-		}
+	v := before.Streams[0]
+	if v.Profile != "High" || v.Title != "Motion" || v.Language != "eng" || v.Disposition["default"] != 1 || v.TimelineHash == "" || variable && v.Frames != 58 || !variable && v.Frames != 72 {
+		t.Fatal("unexpected H.264 source", v)
 	}
-	p.Enabled = true
-	original, err := os.ReadFile(name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	return src, before
+}
+
+// The CPU reference is independent of the opt-in physical VA-API trials.
+func TestBalancedReference(t *testing.T) {
+	requireTools(t)
+	e := Engine{}
+	src, before := balancedSource(t, e, "1920x1080", false)
+	p := balancedProfile(t)
+	original := fileDigest(t, src)
 	t.Run("software", func(t *testing.T) {
 		cpu := p
 		cpu.Acceleration = &media.Acceleration{Mode: "cpu", Codec: "hevc", BitDepth: 8}
 		f := media.Format{Encoder: "libx265", Backend: "cpu", BitDepth: 8, Profile: "Main", PixelFormat: "yuv420p"}
 		checkBalanced(t, e, src, before, cpu, Capabilities{Encoders: []string{f.Encoder}, Software: []media.Format{f}})
 	})
-	if os.Getenv("SQUEEZARR_TEST_AMD") == "1" {
-		caps, err := e.Preflight(t.Context())
-		if err != nil {
-			t.Fatal(err)
+	if fileDigest(t, src) != original {
+		t.Fatal("source changed")
+	}
+}
+
+func TestAMDMatrix(t *testing.T) {
+	if os.Getenv("SQUEEZARR_TEST_AMD") != "1" {
+		t.Skip("requires physical AMD GPU")
+	}
+	requireTools(t)
+	e := Engine{}
+	caps, err := e.Preflight(t.Context())
+	if err != nil || !caps.ValidEncoders() {
+		t.Fatal(err, caps)
+	}
+	tested := false
+	for _, d := range caps.Devices {
+		if d.Vendor != "AMD" || d.Driver != "amdgpu" {
+			continue
 		}
-		tested := false
-		for _, device := range caps.Devices {
-			if device.Vendor != "AMD" {
-				continue
-			}
-			tested = true
-			for _, qp := range []int{26, 27} {
-				t.Run(fmt.Sprintf("%s-QP%d", device.ID, qp), func(t *testing.T) {
-					gpu := p
-					gpu.Acceleration = &media.Acceleration{Codec: "hevc", Mode: "device", DeviceID: device.ID, WorkerID: "local", BitDepth: 8, Quality: &media.EncoderQuality{VAAPIQP: &qp}}
-					checkBalanced(t, e, src, before, gpu, caps)
-				})
-			}
-		}
-		if !tested {
-			t.Fatal("missing physical AMD GPU")
+		tested = true
+		for _, size := range []string{"1920x1080", "854x478", "1280x720", "2560x1440", "3840x2160"} {
+			t.Run(d.ID+"-"+size, func(t *testing.T) {
+				src, before := balancedSource(t, e, size, size == "854x478" || size == "1280x720")
+				original := fileDigest(t, src)
+				for _, target := range []struct {
+					codec string
+					depth int
+				}{{"hevc", 8}, {"hevc", 10}, {"h264", 8}} {
+					for _, qp := range []int{26, 27} {
+						t.Run(fmt.Sprintf("%s-%dbit-QP%d", target.codec, target.depth, qp), func(t *testing.T) {
+							p := balancedProfile(t)
+							if target.codec == "h264" {
+								// Exercise the ordinary single-process encoder separately from the HEVC template.
+								p = media.Profile{ID: "avc-check", Name: "AVC", Enabled: true, Priority: 5, OutputMode: media.Adjacent, Suffix: ".avc", OutputExtension: "mkv", RequireBT709: true, Verification: p.Verification}
+							}
+							p.Acceleration = &media.Acceleration{Codec: target.codec, Mode: "device", DeviceID: d.ID, WorkerID: "local", BitDepth: target.depth, Quality: &media.EncoderQuality{VAAPIQP: &qp}}
+							checkBalanced(t, e, src, before, p, caps)
+							if fileDigest(t, src) != original {
+								t.Fatal("source changed")
+							}
+						})
+					}
+				}
+			})
 		}
 	}
-	if data, err := os.ReadFile(name); err != nil || !bytes.Equal(data, original) {
-		t.Fatal("original changed")
+	if !tested {
+		t.Fatal("missing physical AMD GPU")
 	}
 }
 
@@ -136,7 +165,7 @@ func checkBalanced(t *testing.T, e Engine, src *os.File, before media.Facts, p m
 		t.Fatal("requested target unavailable")
 	}
 	out := newScratch(t)
-	if err := e.Encode(t.Context(), src, out, Plan{DeviceID: plan.DeviceID, Flags: plan.Args, Format: plan.Format, MaxBytes: 32 << 20}, nil); err != nil {
+	if err := e.Encode(t.Context(), src, out, Plan{DeviceID: plan.DeviceID, Flags: plan.Args, Format: plan.Format, MaxBytes: 64 << 20}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := out.Close(); err != nil {
@@ -148,13 +177,16 @@ func checkBalanced(t *testing.T, e Engine, src *os.File, before media.Facts, p m
 		t.Fatal(err)
 	}
 	if err := media.Verify(plan, before, after); err != nil {
-		t.Fatal(err, before, after)
+		t.Fatal(err, before.Streams[0], after.Streams[0])
 	}
 	report, err := e.CompareVideo(t.Context(), src, candidate, plan, before, after)
 	control, value := plan.QualitySetting()
 	t.Logf("%s %s %.0f, bytes %d -> %d, SSIM %.5f worst %.5f", plan.Encoder, control, value, before.Bytes, after.Bytes, report.MeanSSIM, report.WorstSSIM)
 	if err != nil {
 		t.Fatal(err, report)
+	}
+	if plan.Encoder == "hevc_vaapi" {
+		checkAMDRemuxes(t, e, candidate, after)
 	}
 }
 
@@ -222,4 +254,16 @@ func TestLocalizedFreeze(t *testing.T) {
 			t.Fatal("incorrect freeze decision", static)
 		}
 	}
+}
+
+func balancedProfile(t *testing.T) media.Profile {
+	t.Helper()
+	var p media.Profile
+	for _, template := range media.Templates() {
+		if template.ID == "balanced-hevc" {
+			p = template
+		}
+	}
+	p.Enabled = true
+	return p
 }
