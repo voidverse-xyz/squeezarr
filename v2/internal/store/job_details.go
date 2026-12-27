@@ -81,7 +81,7 @@ func (s *Store) JobAttempts(ctx context.Context, id string, f Filter) (Page[Atte
 	})
 }
 
-const attemptColumns = `a.rowid,a.job_id,a.worker_id,a.started_at,a.finished_at,a.outcome,a.reason,a.fallback`
+const attemptColumns = `a.rowid,a.job_id,a.worker_id,a.started_at,a.finished_at,a.outcome,a.reason,a.fallback,a.gpu_id,a.backend,a.encoder`
 
 // Stage updates are durable and lease-fenced. The actual publisher still
 // owns admission and cancellation through its journal.

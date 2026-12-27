@@ -43,7 +43,11 @@ func (m *Monitor) settleError(ctx context.Context, t store.Task, err error) erro
 	case errors.Is(err, engine.ErrInvalidMedia):
 		return m.DB.HoldJob(ctx, t, "verification_failed")
 	case errors.Is(err, engine.ErrEncode):
-		m.coolDown(t.WorkerID)
+		if t.DeviceID != "" {
+			m.coolDown(t.WorkerID + "/" + t.DeviceID)
+		} else {
+			m.coolDown(t.WorkerID)
+		}
 		return m.DB.Retry(ctx, t, "transcode_retry")
 	default:
 		return m.DB.Retry(ctx, t, "operation_error")

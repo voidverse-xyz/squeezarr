@@ -69,13 +69,19 @@ func compileProfile(p Profile) (compiledProfile, error) {
 	if err != nil {
 		return compiledProfile{}, err
 	}
-	primary, err := compileFlags(p.Flags)
+	flags, fallback := p.Flags, p.FallbackFlags
+	if a := p.Acceleration; a != nil {
+		// Universal profiles share the same track mapping. Validate the
+		// requested codec and depth without choosing a worker backend.
+		flags = strings.Join(a.args(softwareEncoder[a.Codec]), " ")
+	}
+	primary, err := compileFlags(flags)
 	if err != nil {
 		return compiledProfile{}, err
 	}
 	profile := compiledProfile{Profile: p, include: include, exclude: exclude, primary: primary}
-	if p.FallbackFlags != "" {
-		profile.fallback, err = compileFlags(p.FallbackFlags)
+	if fallback != "" {
+		profile.fallback, err = compileFlags(fallback)
 		if err != nil {
 			return compiledProfile{}, errors.New("invalid_fallback_flags")
 		}

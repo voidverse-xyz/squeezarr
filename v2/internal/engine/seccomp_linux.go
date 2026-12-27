@@ -10,9 +10,9 @@ import (
 
 // Landlock controls opening and moving files. Older supported ABIs do not
 // cover network sockets or all metadata writes. Media tools need neither.
-func restrictSyscalls() error {
+func restrictSyscalls(selected *selectedGPU, files int) error {
 	deny := []uint32{
-		unix.SYS_SOCKET, unix.SYS_SOCKETPAIR, unix.SYS_IO_URING_SETUP, unix.SYS_IOCTL,
+		unix.SYS_SOCKET, unix.SYS_SOCKETPAIR, unix.SYS_IO_URING_SETUP,
 		unix.SYS_PTRACE, unix.SYS_PIDFD_GETFD, unix.SYS_PROCESS_VM_WRITEV, unix.SYS_PROCESS_VM_READV,
 		unix.SYS_FCHMOD, unix.SYS_FCHMODAT, unix.SYS_FCHMODAT2,
 		unix.SYS_FCHOWN, unix.SYS_FCHOWNAT, unix.SYS_UTIMENSAT,
@@ -58,6 +58,13 @@ func restrictSyscalls() error {
 		{Code: result, K: unix.SECCOMP_RET_ALLOW},
 		{Code: result, K: unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)},
 	}
+	if selected == nil {
+		deny = append(deny, unix.SYS_IOCTL)
+	} else {
+		check := gpuIOCTL(selected.backend, files)
+		filter = append(filter, unix.SockFilter{Code: equal, K: unix.SYS_IOCTL, Jf: uint8(len(check))})
+		filter = append(filter, check...)
+	}
 	for _, number := range deny {
 		filter = append(filter,
 			unix.SockFilter{Code: equal, K: number, Jf: 1},
@@ -72,4 +79,43 @@ func restrictSyscalls() error {
 		return fmt.Errorf("seccomp enforcement: %w", err)
 	}
 	return nil
+}
+
+// Landlock mediates the approved device inodes. Seccomp independently
+// restricts ioctl families and excludes stdio and inherited media handles.
+func gpuIOCTL(backend string, files int) []unix.SockFilter {
+	const load = unix.BPF_LD | unix.BPF_W | unix.BPF_ABS
+	const equal = unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K
+	const result = unix.BPF_RET | unix.BPF_K
+	const denied = unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)
+	allow := unix.SockFilter{Code: result, K: unix.SECCOMP_RET_ALLOW}
+	deny := unix.SockFilter{Code: result, K: denied}
+	check := []unix.SockFilter{
+		{Code: load, K: 16},
+		{Code: unix.BPF_JMP | unix.BPF_JGT | unix.BPF_K, K: uint32(files + 2), Jt: 1},
+		deny,
+		{Code: load, K: 24},
+	}
+	family := uint32('d' << 8)
+	switch backend {
+	case "qsv", "vaapi":
+	case "nvenc":
+		// NVIDIA RM uses type 'F'. UVM uses plain request numbers
+		// and two initialization commands instead of Linux _IO macros.
+		family = 'F' << 8
+		// Initialization, GPU/channel registration and memory operations
+		// from uvm_linux_ioctl.h and uvm_ioctl.h. No debugging, monitoring
+		// or cross-process memory requests.
+		for _, request := range []uint32{
+			0x30000001, 0x30000002, 25, 26, 27, 28, 33, 34, 35, 37, 38, 39, 42, 43, 44, 45, 46, 47,
+			51, 65, 66, 68, 69, 70, 71, 72, 73, 74, 75, 78, 82, 83, 84, 85,
+		} {
+			check = append(check, unix.SockFilter{Code: equal, K: request, Jf: 1}, allow)
+		}
+	default:
+		return []unix.SockFilter{deny}
+	}
+	return append(check,
+		unix.SockFilter{Code: unix.BPF_ALU | unix.BPF_AND | unix.BPF_K, K: 0xff00},
+		unix.SockFilter{Code: equal, K: family, Jf: 1}, allow, deny)
 }

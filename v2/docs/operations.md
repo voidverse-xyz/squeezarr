@@ -78,7 +78,7 @@ For a shared-spool worker, use [compose.worker.yaml](../compose.worker.yaml). Se
 
 Both supplied monitor templates default to `SQUEEZARR_PUBLICATION=disabled` and `SQUEEZARR_MEDIA_READ_ONLY=true`. Publication requires an explicit mode and a writable, enrolled media bind. Use the dedicated lab first.
 
-Review the default H.265 + AAC adjacent rule before adding another profile. For the strict policies, disable any broader matching rule, preview both templates, and verify the virtual prefixes. Movies use HEVC 10-bit CRF 20 and TV uses CRF 22. Both use the slow preset, copy other streams and require confirmed SDR H.264 MKVs and a smaller verified result. Unknown or conflicting metadata must stay excluded. Unsupported hardware plans need an explicit compatible software fallback. GPU access is currently blocked.
+Review the default H.265 + AAC adjacent rule before adding another profile. For the strict policies, disable any broader matching rule, preview both templates, and verify the virtual prefixes. Movies use HEVC 10-bit CRF 20 and TV uses CRF 22. Both use the slow preset, copy other streams and require confirmed SDR H.264 MKVs and a smaller verified result. Unknown or conflicting metadata must stay excluded. For optional hardware profiles see [hardware encoding](#hardware-encoding).
 
 - **Pause** stops new assignments. An active job can finish. Stop individual work before its irreversible publication boundary. Requeue requires current source evidence. A held scan needs an explicit rescan once its cause is fixed.
 - **Replacement** checks the exact input and candidate, then records intent, protects the old copy, publishes without clobbering another occupant and commits the result. A manual replacement uses a fresh copy of a verified adjacent result. The adjacent copy remains separate.
@@ -86,17 +86,42 @@ Review the default H.265 + AAC adjacent rule before adding another profile. For 
 - **Deletion** requires a supported local filesystem, controlled mode and a pause. Inspect the exact list of names and sizes. A confirmation expires in five minutes, authorizes only that version and scope, and cannot be reused. A source removal includes tracked outputs. Removal of one output preserves the source. Deletion and expired backups require independent backups for recovery.
 - **Space accounting** separates current source bytes, signed historical change, adjacent files, retained copies and verified savings after cleanup. A planned reduction is not necessarily space returned to the filesystem. Byte totals travel as decimal strings and display in powers of 1024 from B through PB.
 
-### When processing stops
+### Hardware encoding
 
-| Signal                                     | Response                                                                                                                                                                                                                                                                                                                                           |
-| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Missing marker, permission or space error  | Pause new work if necessary. Check the real mount, permissions and capacity before retrying. Never add a replacement marker to an empty mount point. A held group needs two successful checks separated by at least ten seconds. A failed write preflight also requires a destination check while processing and the appropriate mode are enabled. |
-| Held file or worker                        | Inspect the job, its attempt history and the event log. Correct the file, profile or worker condition first. Use explicit stop and requeue when appropriate. Preserve current files on uncertain identity.                                                                                                                                         |
-| Uncertain command response                 | Refresh the command receipt. Reuse its idempotency key for lookup. Never blindly repeat a destructive action. Completed receipts have a 24-hour lookup window.                                                                                                                                                                                     |
-| Recovery mode required                     | Keep the group fenced. Confirm the original enrollment and journal, then restart with the original publication permissions on that same test volume.                                                                                                                                                                                               |
-| Unresolved journal or replacement conflict | Stop writers. Preserve the full catalog, private stages, backup copies and all candidate paths. Confirm original and output digests and journal direction before any repair. Ambiguous cases require manual review. A successful marker check alone cannot release them.                                                                           |
+Upgrade the monitor and every worker together using the same build. The URL stays `/ws/runner/v2`. Both peers require frame version 3 and the `squeezarr.runner.v3` WebSocket subprotocol. Older peers cannot receive assignments. Back up the stopped catalog before upgrading. Migration 016 adds device, backend, encoder and exact selected plan to each new transcode attempt. Old attempts retain their original evidence.
 
-The local database needs a single monitor, a reliable local filesystem and working directory locks. The media sandbox requires Linux Landlock, seccomp, descriptor-relative access and supported FFmpeg tools. Publication additionally checks the filesystem type, directory synchronization, no-replace moves and file leases. A live mount change stops an operation. A new container can reopen the same enrolled volume only when the directory and file evidence still agree. NFS, FUSE and unknown targets remain outside the write allowlist.
+CPU-only hosts use the base Compose files unchanged. For hardware, keep UID 1000, dropped capabilities, no new privileges and the normal container security profile. Linux Landlock ABI 5 or newer is required for hardware access. Expose devices only to workers that need them. On a monitor with local slots, apply the corresponding device, group and environment settings to its monitor service. Leave GPU access off a verification-only monitor.
+
+| Backend | Device and host requirements | Encoders tested |
+| --- | --- | --- |
+| VA-API | AMD Radeon with amdgpu, Intel with i915 or xe, or another supported DRM render node. Install host kernel drivers and firmware. The runtime includes Mesa and, on amd64, Intel iHD and i965. | H.264, HEVC, AV1, VP9 |
+| Intel Quick Sync | Intel integrated or Arc graphics with i915 or xe. The amd64 image includes oneVPL and the Intel GPU runtime. | H.264, HEVC, AV1, VP9 |
+| NVENC | Supported NVIDIA driver, configured [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/docker-specialized.html), compute and video libraries, and utility support for measurements. | H.264, HEVC, AV1 |
+
+For DRM, list the host's render nodes and select the one belonging to the GPU. The following example prepares the worker environment for [compose.vaapi.yaml](../compose.vaapi.yaml).
+
+```sh
+ls -l /dev/dri/by-path/*-render /dev/dri/renderD*
+export SQUEEZARR_RENDER_NODE=/dev/dri/renderD129  # substitute the actual node
+export SQUEEZARR_RENDER_GID=$(stat -c %g "$SQUEEZARR_RENDER_NODE")
+```
+
+Map each additional approved render node at the same container path and add its numeric group if different. Device numbers may differ by machine. The older [AMD overlay](../compose.amd.yaml) retains its previous default mapping for existing installations. For NVIDIA, [compose.nvidia.yaml](../compose.nvidia.yaml) requests all exposed GPUs. To restrict the container, replace `count: all` with `device_ids` listing the permitted GPU UUIDs. The worker needs the selected GPU, NVIDIA control and UVM nodes, and matching driver GPU information under `/proc/driver/nvidia/gpus`. Never use a privileged container or bind all of `/dev`.
+
+**Workers** lists the discovered devices and successful trials. During startup the worker tries each supported encoder at 8 bits and, except H.264, 10 bits. Each trial uses the job sandbox, then decodes two frames and checks codec, pixel format, profile and depth. Driver support varies by model and distribution. A failed trial or missing runtime leaves that combination unavailable. CPU verification remains independent. Discovery is limited to 16 devices per worker. Each hardware trial has a four-second timeout within a shared 25-second GPU budget and the 45-second startup budget. Check individual failures before relying on a GPU. Recreate the worker after driver or mapping changes.
+
+**Profiles** keeps custom options and the existing AMD template. For a portable profile select the output codec, bit depth and one policy. Universal profiles map every input stream, copy non-video streams and set the video format explicitly. The existing safeguards still reject unsafe cover-art conversion or incompatible output. Preview the rule and disable overlapping profiles before enabling it.
+
+- **Auto** permits both GPU and CPU and prefers an available compatible GPU. Either is a primary assignment.
+- **Hardware only** keeps the job queued until a verified device is available.
+- **Prefer hardware with CPU fallback** explicitly authorizes a matching software plan. The attempt records when this happens.
+- **CPU only** excludes hardware.
+- **Specific backend** requires a verified implementation of that backend.
+- **Specific GPU** pins the worker and device together. A missing device leaves the job queued.
+
+Selection happens before each attempt. A busy GPU can result in immediate CPU selection only where the profile allows it. The GPU limit `SQUEEZARR_GPU_SLOTS` defaults to one per device (1–64). The worker slot count also limits total concurrency. Backends on one GPU share the same reservation, held through verification and settlement. Avoid mapping one physical GPU to multiple workers if it needs a single shared limit. Session counts track encoding, while utilization and VRAM show available device readings only. Missing readings are unknown. Check job attempts for the actual encoder, backend and device.
+
+The monitor generates quality settings per encoder. VA-API H.264 and HEVC use QP, VA-API AV1 and VP9 and Intel Quick Sync use global quality, NVENC uses CQ, and the software presets use encoder-specific CRF. These numbers are not interchangeable. Advanced custom profiles can retain explicit compatible fallback flags. Never include hardware paths or filter expressions. Workers resolve the chosen ID locally, build the upload filter and restrict device access to the selected backend. Startup checks cover a small fixture. A specific resolution, source or driver can still fail during encoding, and the monitor independently verifies every output.
 
 ## SMB media
 

@@ -47,6 +47,12 @@ Keep `HOST_IP` as the private monitor address or LAN hostname without a scheme o
 docker compose --env-file "$WORKER_ENV" -f compose.home.worker.yaml up -d --no-build --pull never --wait
 ```
 
+For [hardware encoding](operations.md#hardware-encoding), first configure the approved render node and its group. Add the VA-API override for AMD, Intel Quick Sync or other DRM workers. For NVIDIA use `compose.nvidia.yaml` in its place. Keep the same overrides on future recreations.
+
+```sh
+docker compose --env-file "$WORKER_ENV" -f compose.home.worker.yaml -f compose.vaapi.yaml up -d --no-build --pull never --wait
+```
+
 The monitor template selects `SQUEEZARR_HOME_LAN=true`. On a worker, `HOST_IP` selects this mode automatically. It constructs the V2 route `/ws/runner/v2` and derives a worker ID from the node name unless `SQUEEZARR_WORKER_ID` is set. The worker keeps a private writable `/spool`. A read-only container needs a local volume at that path. The Home LAN template mounts the movie and TV directories read-write. Older Home LAN workers and monitors must be upgraded together.
 
 ### How a render reaches the monitor

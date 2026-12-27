@@ -67,6 +67,9 @@ type Attempt struct {
 	Outcome    string `json:"outcome"`
 	Reason     string `json:"reason"`
 	Fallback   bool   `json:"fallback"`
+	GPUID      string `json:"gpuId,omitempty"`
+	Backend    string `json:"backend,omitempty"`
+	Encoder    string `json:"encoder,omitempty"`
 }
 
 func (s *Store) Details(ctx context.Context, id string, roots ...config.Root) (Details, error) {
@@ -187,7 +190,7 @@ func (d *Details) loadAttempts(ctx context.Context, tx *sql.Tx) error {
 	defer rows.Close()
 	for rows.Next() {
 		var a Attempt
-		if err = rows.Scan(&a.ID, &a.JobID, &a.WorkerID, &a.StartedAt, &a.FinishedAt, &a.Outcome, &a.Reason, &a.Fallback); err != nil {
+		if err = rows.Scan(&a.ID, &a.JobID, &a.WorkerID, &a.StartedAt, &a.FinishedAt, &a.Outcome, &a.Reason, &a.Fallback, &a.GPUID, &a.Backend, &a.Encoder); err != nil {
 			return err
 		}
 		d.Attempts = append(d.Attempts, a)

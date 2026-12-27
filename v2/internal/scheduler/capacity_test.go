@@ -112,3 +112,42 @@ func TestLocalScratchShortfallAtHandoff(t *testing.T) {
 		t.Fatalf("expected temporary capacity failure, got %v", err)
 	}
 }
+
+func TestSimulatedDeviceCapacityAndSessions(t *testing.T) {
+	devices := []media.Device{{ID: "gpu0", Limit: 1}, {ID: "gpu1", Limit: 2}}
+	capacities := []capacity{
+		{offer: store.Offer{WorkerID: "local", Devices: devices}, slots: 4, available: 64 << 20},
+		{offer: store.Offer{WorkerID: "peer", Devices: devices}, slots: 1, available: 64 << 20},
+	}
+	active := map[string]*store.Task{
+		"one": {Kind: store.Transcode, WorkerID: "local", DeviceID: "gpu0", Bytes: 1},
+		"two": {Kind: store.Transcode, WorkerID: "local", DeviceID: "gpu1", Bytes: 1},
+	}
+	offers := availableOffers(capacities, active, true)
+	if len(offers) != 2 || len(offers[0].Devices) != 1 || offers[0].Devices[0].ID != "gpu1" || len(offers[1].Devices) != 2 {
+		t.Fatal(offers)
+	}
+	active["three"] = active["two"]
+	active["peer"] = &store.Task{WorkerID: "peer", Bytes: 1}
+	offers = availableOffers(capacities, active, true)
+	if len(offers) != 1 || len(offers[0].Devices) != 0 || len(capacities[0].offer.Devices) != 2 {
+		t.Fatal("overbooked devices or mutated capabilities", offers)
+	}
+	m := testMonitor(t, nil)
+	m.local.Capabilities.Devices = devices
+	m.active["one"] = operation{task: *active["one"]}
+	m.active["two"] = operation{task: *active["two"]}
+	m.markEncoding("one", true)
+	worker := m.Workers()[0]
+	if worker.Busy != 2 || len(worker.Sessions) != 2 || worker.Sessions["gpu0"] != 1 || worker.Sessions["gpu1"] != 0 {
+		t.Fatal(worker)
+	}
+	m.markEncoding("one", false)
+	if m.Workers()[0].Sessions["gpu0"] != 0 {
+		t.Fatal("stale session count")
+	}
+	m.coolDown("local/gpu0")
+	if got := m.readyDevices("local", devices); len(got) != 1 || got[0].ID != "gpu1" || m.blocked("local") || len(m.readyDevices("peer", devices)) != 2 {
+		t.Fatal("GPU failure disabled unrelated capacity")
+	}
+}

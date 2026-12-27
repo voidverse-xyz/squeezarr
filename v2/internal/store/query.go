@@ -304,7 +304,7 @@ func scanRow(rows rowScanner, item any, key, id *string) error {
 			&x.ProfileName, &x.Codec, &x.Width, &x.Height, &x.DurationMS, &x.Bytes, &x.OutputMode, &x.Manual,
 			&x.Revision, &x.Priority, &x.DueAt, &x.CanPrioritize, &x.Stage)
 	case *Attempt:
-		return rows.Scan(key, id, &x.ID, &x.JobID, &x.WorkerID, &x.StartedAt, &x.FinishedAt, &x.Outcome, &x.Reason, &x.Fallback)
+		return rows.Scan(key, id, &x.ID, &x.JobID, &x.WorkerID, &x.StartedAt, &x.FinishedAt, &x.Outcome, &x.Reason, &x.Fallback, &x.GPUID, &x.Backend, &x.Encoder)
 	case *Conversion:
 		return rows.Scan(key, id, &x.ID, &x.ProfileID, &x.Status, &x.Reason, &x.Path, &x.OriginalBytes,
 			&x.OutputBytes, &x.RecordedAt, &x.ReversedAt, &x.ExpiresAt, &x.FileID, &x.RootID, &x.SourcePath, &x.RemovedAt)

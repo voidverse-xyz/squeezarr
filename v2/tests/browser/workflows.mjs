@@ -299,8 +299,16 @@ export async function profile(lab) {
     await button(card, "Edit profile").click();
     const update = dialog(page, "Edit profile");
     await update.getByLabel("Profile name").fill(edited);
+    await update.locator('select[name="acceleration"]').selectOption("preferred");
+    await update.locator('select[name="codec"]').selectOption("hevc");
+    await update.locator('select[name="bitDepth"]').selectOption("10");
     await command(page, "settings", () => button(update, "Save changes").click());
     await card.getByText(edited, { exact: true }).waitFor();
+    await card.getByText("Prefer hardware with CPU fallback").waitFor();
+    await button(card, "Edit profile").click();
+    check((await update.locator('select[name="acceleration"]').inputValue()) === "preferred", "Lost acceleration policy.");
+    check((await update.locator('select[name="bitDepth"]').inputValue()) === "10", "Lost 10-bit selection.");
+    await button(update, "Cancel").click();
     await button(card, "Delete " + edited).click();
     const remove = dialog(page, "Delete this profile?");
     await command(page, "settings", () => button(remove, "Delete").click());

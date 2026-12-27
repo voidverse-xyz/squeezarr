@@ -4,6 +4,7 @@ import { useMonitor } from "@/hooks/monitor";
 import { createProfile } from "@/lib/profiles";
 import { useEffect, useState } from "react";
 import type { FormProps } from "@/features/settings";
+import { EncodingSummary } from "@/features/encoding";
 import { ProfileForm } from "@/features/profileform";
 import { Publication } from "@/features/publication";
 import { translated, useLanguage } from "@/hooks/language";
@@ -56,6 +57,7 @@ function PreviewDialog({ profile, onClose }: { profile: Profile; onClose: () => 
                         </span>
                     )}
                 </div>
+                <EncodingSummary profile={profile} />
                 <p>{p.previewHint}</p>
                 {error && (
                     <div role="alert" className="banner danger">
@@ -192,7 +194,7 @@ export function Profiles({
                                 </span>
                             )}
                         </div>
-                        <code>{profile.flags}</code>
+                        <EncodingSummary profile={profile} />
                         <div className="actions">
                             <button
                                 className="button small"
@@ -237,12 +239,11 @@ export function Profiles({
                         <h2>{p.templates}</h2>
                     </header>
                     <div className="templates">
-                        <p>
-                            {p.optIn} {p.overwriteWarning}
-                        </p>
+                        <p>{p.optIn}</p>
                         {config.templates.map((template) => (
                             <div key={template.id}>
                                 <h3>{template.name}</h3>
+                                {template.outputMode === "overwrite" && <p>{p.overwriteWarning}</p>}
                                 <button
                                     className="button small"
                                     disabled={disabled}

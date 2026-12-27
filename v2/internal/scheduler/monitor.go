@@ -30,8 +30,9 @@ type Inspector interface {
 }
 
 type operation struct {
-	task   store.Task
-	cancel context.CancelFunc
+	task     store.Task
+	cancel   context.CancelFunc
+	encoding bool
 }
 
 type Monitor struct {
@@ -404,7 +405,7 @@ func (m *Monitor) step(ctx context.Context, kind store.Kind) (bool, error) {
 func (m *Monitor) process(ctx context.Context, t store.Task) error {
 	taskCtx, cancel := context.WithCancel(ctx)
 	m.mu.Lock()
-	m.active[t.Lease] = operation{t, cancel}
+	m.active[t.Lease] = operation{task: t, cancel: cancel}
 	m.mu.Unlock()
 	defer func() {
 		cancel()

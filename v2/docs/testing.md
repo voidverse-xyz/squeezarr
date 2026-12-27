@@ -18,6 +18,18 @@ docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
   squeezarr-v2:checks -test.v -test.run TestLargeOfflineRehearsal -test.timeout=10m
 ```
 
+The regular suite simulates different vendors and GPU limits. It exercises sandbox policy in disposable children, CPU output and fallback with synthetic media, and scheduler and worker rejection of incompatible devices. Simulation cannot establish driver compatibility.
+
+For a physical DRM worker, set the [render node and numeric group](operations.md#hardware-encoding). Run the checks image with only the devices intended for this worker. Add `-e SQUEEZARR_TEST_AMD=1` on the previously verified AMD target to require H.264 and both HEVC depths and check device isolation.
+
+```sh
+docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+  --device="$SQUEEZARR_RENDER_NODE:$SQUEEZARR_RENDER_NODE:rw" --group-add "$SQUEEZARR_RENDER_GID" \
+  -e SQUEEZARR_TEST_GPU=1 --entrypoint /checks/engine.test squeezarr-v2:checks -test.v
+```
+
+For NVIDIA replace the DRM device and group arguments with `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` on an isolated test host. Check the reported IDs, drivers, codecs and depths against the intended hardware. The opt-in suite requires at least one verified encoder and checks every advertised hardware format against a synthetic movie with audio and subtitles. Confirm that software children still cannot open the mapped devices. Repeat with each worker separately, then run a mixed pool with a disposable library and exercise a pinned GPU, concurrent encodes, a missing GPU and explicit CPU fallback. Check the selected encoder and device in attempt history and compare source hashes before and after testing.
+
 The offline rehearsal generates 50,000 historical results and output exclusions. The [browser scale test](../tests/browser/README.md) separately covers 250,000 jobs, an applied review copy and cursor navigation. Keep test binaries and browser tooling out of the release image.
 
 For an interactive development session, use an enrolled synthetic folder and the private environment described in the [operations guide](operations.md). The optional [watch overlay](../compose.watch.yaml) rebuilds the binary and web bundle when Go, frontend or build inputs change. Use a separate Compose project and an unused loopback port.

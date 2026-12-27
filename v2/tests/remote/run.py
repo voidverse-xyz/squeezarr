@@ -75,7 +75,7 @@ def generate(image, media, marker):
         if test -n "${SQUEEZARR_ROOT_MARKER:-}"; then
             printf '%s\\n' "$SQUEEZARR_ROOT_MARKER" > /data/.squeezarr-root
         fi
-        ffmpeg -nostdin -loglevel error -f lavfi -i testsrc2=size=640x360:rate=24 \
+        ffmpeg -nostdin -loglevel error -f lavfi -i testsrc2=size=640x360:rate=24,setparams=color_trc=bt709:color_primaries=bt709:colorspace=bt709 \
           -frames:v 480 -an -c:v libx264 -threads 2 -crf 4 -preset ultrafast \
           -pix_fmt yuv420p -color_trc bt709 -colorspace bt709 -color_primaries bt709 \
           /data/fixture.mkv
@@ -247,7 +247,7 @@ class Lab:
             caps = self.workers()[worker_id]["capabilities"]
             require(caps["hardwareStatus"] == "device_access_blocked", "Missing hardware policy")
             require("libx265" in caps["encoders"], "Software fallback did not pass preflight")
-            require(not any(name.endswith(("_qsv", "_nvenc")) for name in caps["encoders"]),
+            require(not any(name.endswith(("_qsv", "_nvenc", "_vaapi")) for name in caps["encoders"]),
                     "Worker advertised an unverified hardware encoder")
 
         settings = self.api("settings")
@@ -259,6 +259,9 @@ class Lab:
             **profiles[0], "id": "lab-qsv", "name": "Lab QSV", "isDefault": False, "enabled": True,
             "flags": "-map 0 -c copy -c:v hevc_qsv -b:v 8M -pix_fmt p010le",
         }
+        if self.home:
+            primary.update(id="lab-universal", name="Lab HEVC", flags="",
+                           acceleration={"mode": "hardware", "codec": "hevc", "bitDepth": 10})
         profiles.append(primary)
         saved = self.api("settings", "PUT", settings, revision=settings["revision"])
 
@@ -279,7 +282,10 @@ class Lab:
         print("The hardware-only job received zero leases. Enabling the explicit software fallback.", flush=True)
 
         settings["revision"] = saved["revision"]
-        primary["fallbackFlags"] = "-map 0 -c copy -c:v libx265 -crf 22 -preset slow -pix_fmt yuv420p10le -threads 2"
+        if self.home:
+            primary["acceleration"]["mode"] = "preferred"
+        else:
+            primary["fallbackFlags"] = "-map 0 -c copy -c:v libx265 -crf 22 -preset slow -pix_fmt yuv420p10le -threads 2"
         self.api("settings", "PUT", settings, revision=settings["revision"])
 
     def pristine(self):
@@ -411,7 +417,8 @@ class Lab:
             file_id = self.api("files")["items"][0]["id"]
             attempts = self.api(f"files/{file_id}")["attempts"]
             transcodes = [a for a in attempts if a["jobId"] == job["id"]]
-            require(len(transcodes) == 2 and all(a["fallback"] for a in transcodes),
+            require(len(transcodes) == 2 and all(a["fallback"] and a["encoder"] == "libx265" and
+                    a["backend"] == "cpu" and not a.get("gpuId") for a in transcodes),
                     "Missing fallback evidence for an attempt")
             print("Both attempts recorded fallback and the verified output is 10-bit HEVC.", flush=True)
         self.api("scans", "POST", {})

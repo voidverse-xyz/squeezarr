@@ -282,3 +282,36 @@
         flex-basis: 100%;
     }
 }
+.gpu-device {
+    display: grid;
+    gap: 14px;
+    min-width: 0;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
+    overflow-wrap: anywhere;
+}
+.encoder-formats {
+    border-radius: 8px;
+    padding: 4px 12px;
+    background: var(--nav);
+    font-size: 0.9rem;
+}
+.encoder-formats details + details {
+    border-top: 1px solid var(--line);
+}
+.encoder-formats summary,
+.encoder-formats details > div,
+.gpu-errors div {
+    padding-block: 7px;
+}
+.encoder-formats span {
+    margin-left: 12px;
+    color: var(--accent);
+}
+.encoder-formats details > div {
+    color: var(--muted);
+}
+.gpu-errors {
+    color: var(--warning);
+    font-size: 0.9rem;
+}

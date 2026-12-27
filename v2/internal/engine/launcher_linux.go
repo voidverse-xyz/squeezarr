@@ -19,6 +19,7 @@ const (
 	execFailure      = 126
 	sourceFD         = 3
 	scratchFD        = 4
+	gpuLauncher      = "--squeezarr-gpu"
 )
 
 func IsLauncher() bool {
@@ -42,12 +43,34 @@ func Launch() int {
 	if err != nil || (count == 2) != (limit > 0) {
 		return execFailure
 	}
-	if err := confine(tool, count, limit); err != nil {
+	args := os.Args[5:]
+	var selected *selectedGPU
+	env := childEnv()
+	if tool == nvidiaSMI {
+		if count != 0 || len(args) != 1 {
+			return execFailure
+		}
+		selected, err = (hardware{id: args[0], backend: "nvenc"}).selectGPU()
+		if err != nil {
+			return execFailure
+		}
+		args = []string{"-q", "-x", "-i", selected.uuid}
+	} else if args[0] == gpuLauncher {
+		if count != 2 || len(args) < 4 {
+			return execFailure
+		}
+		selected, err = (hardware{id: args[1], backend: args[2]}).selectGPU()
+		if err != nil {
+			return execFailure
+		}
+		args, env = selected.configure(args[3:], env)
+	}
+	if err := confine(tool, count, limit, selected); err != nil {
 		// Setup diagnostics only contain operation names and kernel errors.
 		fmt.Fprintln(os.Stderr, err)
 		return isolationFailure
 	}
-	unix.Exec(tool, append([]string{tool}, os.Args[5:]...), childEnv())
+	unix.Exec(tool, append([]string{tool}, args...), env)
 	return execFailure
 }
 
@@ -67,7 +90,7 @@ func landlockVersion() (int, error) {
 	return int(version), nil
 }
 
-func confine(tool string, files int, limit uint64) error {
+func confine(tool string, files int, limit uint64, selected *selectedGPU) error {
 	if unix.Geteuid() == 0 {
 		return fmt.Errorf("non-root execution required")
 	}
@@ -82,10 +105,10 @@ func confine(tool string, files int, limit uint64) error {
 	if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Cur: limit, Max: limit}); err != nil {
 		return fmt.Errorf("file size limit: %w", err)
 	}
-	if err := restrictFiles(tool, files); err != nil {
+	if err := restrictFiles(tool, files, selected); err != nil {
 		return err
 	}
-	return restrictSyscalls()
+	return restrictSyscalls(selected, files)
 }
 
 const filesystemRights = unix.LANDLOCK_ACCESS_FS_EXECUTE | unix.LANDLOCK_ACCESS_FS_WRITE_FILE |
@@ -97,12 +120,18 @@ const filesystemRights = unix.LANDLOCK_ACCESS_FS_EXECUTE | unix.LANDLOCK_ACCESS_
 	unix.LANDLOCK_ACCESS_FS_MAKE_SYM | unix.LANDLOCK_ACCESS_FS_REFER |
 	unix.LANDLOCK_ACCESS_FS_TRUNCATE
 
-func restrictFiles(tool string, files int) error {
-	if _, err := landlockVersion(); err != nil {
+func restrictFiles(tool string, files int, selected *selectedGPU) error {
+	abi, err := landlockVersion()
+	if err != nil {
 		return err
 	}
-	// Only pass the ABI 1 filesystem field, with the rights up through ABI 3.
 	rights := uint64(filesystemRights)
+	if selected != nil {
+		if abi < 5 || files != 2 && !(files == 0 && tool == nvidiaSMI && selected.backend == "nvenc") {
+			return ErrIsolation
+		}
+		rights |= unix.LANDLOCK_ACCESS_FS_IOCTL_DEV
+	}
 	rules, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET,
 		uintptr(unsafe.Pointer(&rights)), unsafe.Sizeof(rights), 0)
 	if errno != 0 {
@@ -125,6 +154,11 @@ func restrictFiles(tool string, files int) error {
 	for _, path := range []string{"/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-aarch64.so.1"} {
 		if err := allowPath(rules, path, execute); err != nil && err != unix.ENOENT {
 			return fmt.Errorf("runtime loader: %w", err)
+		}
+	}
+	if selected != nil {
+		if err := selected.allow(rules); err != nil {
+			return err
 		}
 	}
 	if files >= 1 {

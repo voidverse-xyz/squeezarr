@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { ChevronRight, Eye, Save } from "lucide-react";
 import { useLanguage } from "@/hooks/language";
 import type { Profile, System } from "@/api/contracts";
+import { Encoding } from "@/features/encoding";
 import { Publication } from "@/features/publication";
 import { Confirm, Dialog, Notice } from "@/components/ui";
 import { formProfile, listRules, ranges, tracks } from "@/lib/profiles";
@@ -113,41 +114,14 @@ function SourceRules({ profile }: { profile: Profile }) {
     );
 }
 
-function Output({ profile }: { profile: Profile }) {
+function Output({ profile, system }: { profile: Profile; system: System }) {
     const {
         t: { profile: p },
     } = useLanguage();
     const [overwrite, setOverwrite] = useState(profile.outputMode === "overwrite");
     return (
         <>
-            <fieldset>
-                <legend>{p.encode}</legend>
-                <div className="form-grid">
-                    <label className="full">
-                        {p.flags}
-                        <textarea
-                            name="flags"
-                            defaultValue={profile.flags}
-                            rows={3}
-                            maxLength={1000}
-                            required
-                            spellCheck={false}
-                        />
-                        <small>{p.flagsHelp}</small>
-                    </label>
-                    <label className="full">
-                        {p.fallbackFlags}
-                        <textarea
-                            name="fallbackFlags"
-                            defaultValue={profile.fallbackFlags}
-                            rows={2}
-                            maxLength={1000}
-                            spellCheck={false}
-                        />
-                        <small>{p.fallbackHelp}</small>
-                    </label>
-                </div>
-            </fieldset>
+            <Encoding profile={profile} workers={system.workers} />
             <fieldset>
                 <legend>{p.output}</legend>
                 <div className="form-grid">
@@ -252,7 +226,14 @@ export function ProfileForm({ profile, system, copy, conflict, disabled, onSave,
         try {
             draft = formProfile(profile, new FormData(event.currentTarget));
         } catch (error) {
-            setError(error instanceof Error && error.message === "invalidList" ? p.invalidList : p.invalidRange);
+            const code = error instanceof Error ? error.message : "";
+            setError(
+                code === "invalid_acceleration"
+                    ? t.errors.invalid_acceleration
+                    : code === "invalidList"
+                      ? p.invalidList
+                      : p.invalidRange,
+            );
             return;
         }
         if (button?.getAttribute("name") === "preview") onPreview(draft);
@@ -287,7 +268,7 @@ export function ProfileForm({ profile, system, copy, conflict, disabled, onSave,
                         </label>
                     </div>
                     <SourceRules profile={profile} />
-                    <Output profile={profile} />
+                    <Output profile={profile} system={system} />
                 </div>
                 {conflict && (
                     <div className="banner caution" role="alert">

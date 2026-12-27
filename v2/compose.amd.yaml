@@ -1,0 +1,7 @@
+# Legacy single-node override. Prefer compose.vaapi.yaml for new workers. Keep the base Compose file for software-only workers.
+services:
+    worker:
+        devices:
+            - "${SQUEEZARR_RENDER_NODE:-/dev/dri/renderD128}:${SQUEEZARR_RENDER_NODE:-/dev/dri/renderD128}:rw"
+        environment:
+            SQUEEZARR_GPU_SLOTS: ${SQUEEZARR_GPU_SLOTS:-1}

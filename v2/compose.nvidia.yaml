@@ -1,0 +1,13 @@
+# Requires the NVIDIA Container Toolkit and host driver.
+services:
+    worker:
+        environment:
+            NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
+            SQUEEZARR_GPU_SLOTS: ${SQUEEZARR_GPU_SLOTS:-1}
+        deploy:
+            resources:
+                reservations:
+                    devices:
+                        - driver: nvidia
+                          count: all
+                          capabilities: [gpu]

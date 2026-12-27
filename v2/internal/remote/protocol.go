@@ -79,6 +79,7 @@ type owner struct {
 // The sole writable path is a reserved sibling bound to this lease.
 // All media paths are relative to the enrolled root on each peer.
 type offer struct {
+	DeviceID       string   `json:"deviceId,omitempty"`
 	Owner          owner    `json:"owner"`
 	RootID         string   `json:"rootId"`
 	RelativePath   string   `json:"relativePath"`
@@ -92,6 +93,9 @@ type offer struct {
 func (o offer) validate() error {
 	if !randomID.MatchString(o.Owner.ID) || !randomID.MatchString(o.Owner.Lease) || !randomID.MatchString(o.Owner.Scratch) ||
 		!identifier.MatchString(o.RootID) || !validSource(o.RelativePath) || !digest.MatchString(o.ExpectedSHA256) || o.MaxBytes <= 0 {
+		return ErrProtocol
+	}
+	if o.DeviceID != "" && !media.ValidDeviceID(o.DeviceID) {
 		return ErrProtocol
 	}
 	if o.Stage != "" && o.Stage != storage.RenderPath(o.RelativePath, o.Owner.Lease) {
@@ -158,7 +162,7 @@ type released struct {
 	Clean bool  `json:"clean"`
 }
 
-// Both endpoints use the same fixed v2 encoding. Canonical round trips reject
+// Both endpoints use the same fixed frame encoding. Canonical round trips reject
 // duplicate keys, missing required fields, alternate casing and unknown data,
 // including legacy command and path fields hidden in nested objects.
 func decode[T any](raw []byte) (T, error) {

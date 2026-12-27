@@ -57,6 +57,7 @@ type Plan struct {
 	Flags    []string
 	Format   string
 	MaxBytes int64
+	DeviceID string
 }
 
 // Probe reads only an already-open file. Frame counting runs a full decode and
@@ -90,16 +91,24 @@ func (e Engine) Encode(ctx context.Context, source, scratch *os.File, plan Plan,
 	if !slices.Contains(muxers, plan.Format) || plan.MaxBytes <= 0 {
 		return ErrInvalidPlan
 	}
-	flags := slices.Clone(plan.Flags)
-	if media.ValidateArgs(flags) != nil || !slices.Contains(flags, "-map") || !slices.Contains(flags, "-c") {
+	flags, gpu, err := media.EncoderArgs(plan.Flags)
+	if err != nil || !slices.Contains(flags, "-map") || !slices.Contains(flags, "-c") {
 		return ErrInvalidPlan
 	}
-	// Hardware flags can be stored alongside an explicit software fallback.
-	// Only the scheduler may choose that fallback, before starting the lease.
-	for _, encoder := range media.RequiredEncoders(flags) {
+	var device hardware
+	for _, encoder := range media.RequiredEncoders(plan.Flags) {
 		if _, allowed := sampleFor(encoder); !allowed {
-			return fmt.Errorf("%w: %s", ErrInvalidPlan, HardwareBlocked)
+			return ErrInvalidPlan
 		}
+		if backend := media.Backend(encoder); backend != "cpu" {
+			if !gpu || device.id != "" || !media.ValidDeviceID(plan.DeviceID) {
+				return ErrInvalidPlan
+			}
+			device = hardware{id: plan.DeviceID, backend: backend}
+		}
+	}
+	if gpu != (device.id != "") || plan.DeviceID != device.id {
+		return ErrInvalidPlan
 	}
 	args := []string{"-nostdin", "-hide_banner", "-v", "error", "-xerror", "-nostats", "-progress", "pipe:1",
 		"-protocol_whitelist", "file", "-i", sourceName}
@@ -111,7 +120,7 @@ func (e Engine) Encode(ctx context.Context, source, scratch *os.File, plan Plan,
 	defer cancel()
 	parser := progressParser{notify: progress}
 	lines := lineWriter{consume: parser.accept}
-	err := e.encodeCommand().run(ctx, []*os.File{source, scratch}, plan.MaxBytes, args, &lines)
+	err = e.encodeCommand().encode(ctx, source, scratch, plan.MaxBytes, args, &lines, device)
 	if err != nil {
 		return err
 	}
@@ -184,6 +193,13 @@ func validateHandles(files []*os.File) error {
 		}
 	}
 	return nil
+}
+
+func (c command) encode(ctx context.Context, source, scratch *os.File, limit int64, args []string, stdout io.Writer, device hardware) error {
+	if device.id != "" {
+		args = append([]string{gpuLauncher, device.id, device.backend}, args...)
+	}
+	return c.run(ctx, []*os.File{source, scratch}, limit, args, stdout)
 }
 
 func (c command) run(ctx context.Context, files []*os.File, limit int64, args []string, stdout io.Writer) error {

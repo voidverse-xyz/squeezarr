@@ -112,7 +112,7 @@ func settingsResponse(v store.Settings) any {
 	return struct {
 		store.Settings
 		Templates []media.Profile `json:"templates"`
-	}{v, media.ProductionProfiles()}
+	}{v, media.Templates()}
 }
 func (s *server) saveSettings(r *http.Request) response {
 	var input store.Settings

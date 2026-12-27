@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -24,8 +23,8 @@ import (
 
 const (
 	Path            = "/ws/runner/v2"
-	protocol        = 2
-	subprotocol     = "squeezarr.runner.v2"
+	protocol        = 3
+	subprotocol     = "squeezarr.runner.v3"
 	defaultVersion  = "v2-dev"
 	maxSlots        = 16
 	maxMessage      = 256 << 10
@@ -79,6 +78,7 @@ type RunnerConfig struct {
 }
 
 type Worker struct {
+	Sessions     map[string]int      `json:"sessions"`
 	ID           string              `json:"id"`
 	Name         string              `json:"name"`
 	Version      string              `json:"version"`
@@ -146,13 +146,19 @@ func validSource(path string) bool {
 		strings.IndexFunc(path, unicode.IsControl) < 0 && filepath.IsLocal(path) && filepath.Clean(path) == path && !storage.Reserved(path)
 }
 
-// Require every selected encoder, including non-primary audio and video tracks.
-// A copy-only plan does not depend on an encoder.
-func supports(caps engine.Capabilities, args []string) bool {
-	for _, encoder := range media.RequiredEncoders(args) {
-		if !slices.Contains(caps.Encoders, encoder) {
-			return false
+// Validate each assignment independently on the monitor and the runner.
+// Count reservations through cleanup, including concurrent offers.
+func supports(caps engine.Capabilities, args []string, device string, busy int) bool {
+	if !media.Supports(args, device, caps.Encoders, caps.Software, caps.Devices) {
+		return false
+	}
+	if device == "" {
+		return true
+	}
+	for _, d := range caps.Devices {
+		if d.ID == device {
+			return busy < d.Limit
 		}
 	}
-	return true
+	return false
 }

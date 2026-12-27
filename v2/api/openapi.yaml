@@ -1558,6 +1558,55 @@
           "files": {"type": "integer", "minimum": 0}
         }
       },
+      "EncoderFormat": {
+        "type": "object",
+        "required": ["encoder", "backend", "bitDepth", "pixelFormat", "profile"],
+        "properties": {
+          "encoder": {"type": "string"},
+          "backend": {"type": "string"},
+          "bitDepth": {"type": "integer", "oneOf": [{"const": 8}, {"const": 10}]},
+          "pixelFormat": {"type": "string"},
+          "profile": {"type": "string"}
+        }
+      },
+      "GPU": {
+        "type": "object",
+        "required": ["id", "vendor", "model", "driver", "limit", "formats"],
+        "properties": {
+          "id": {"type": "string"},
+          "vendor": {"type": "string"},
+          "model": {"type": "string"},
+          "driver": {"type": "string"},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 64},
+          "formats": {"type": "array", "items": {"$ref": "#/components/schemas/EncoderFormat"}},
+          "errors": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "Telemetry": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": {"type": "string"},
+          "gpuPercent": {"type": "number", "minimum": 0, "maximum": 100},
+          "videoPercent": {"type": "number", "minimum": 0, "maximum": 100},
+          "memoryBytes": {"$ref": "#/components/schemas/Bytes"},
+          "memoryLimitBytes": {"$ref": "#/components/schemas/Bytes"}
+        }
+      },
+      "Acceleration": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Omit for custom flags. Auto allows GPU or CPU. Preferred explicitly permits CPU fallback. Backend and device are hardware-only.",
+        "required": ["codec", "bitDepth", "mode"],
+        "properties": {
+          "codec": {"type": "string", "enum": ["h264", "hevc", "av1", "vp9"]},
+          "bitDepth": {"type": "integer", "oneOf": [{"const": 8}, {"const": 10}]},
+          "mode": {"type": "string", "enum": ["auto", "hardware", "preferred", "cpu", "backend", "device"]},
+          "backend": {"type": "string", "enum": ["vaapi", "nvenc", "qsv"]},
+          "workerId": {"$ref": "#/components/schemas/Identifier"},
+          "deviceId": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,95}$"}
+        }
+      },
       "Capabilities": {
         "type": "object",
         "required": ["landlockAbi", "ffmpegVersion", "ffprobeVersion", "encoders", "hardwareStatus"],
@@ -1566,16 +1615,18 @@
           "ffmpegVersion": {"type": "string"},
           "ffprobeVersion": {"type": "string"},
           "encoders": {"type": ["array", "null"], "items": {"type": "string"}},
+          "devices": {"type": "array", "items": {"$ref": "#/components/schemas/GPU"}},
+          "software": {"type": "array", "items": {"$ref": "#/components/schemas/EncoderFormat"}},
           "hardwareStatus": {
             "type": "string",
-            "description": "device_access_blocked indicates GPU devices are isolated by the worker sandbox. An empty value indicates no hardware policy report."
+            "description": "verified, unavailable or device_access_blocked. Empty while checking."
           }
         }
       },
       "Worker": {
         "type": "object",
         "required": [
-          "id", "name", "status", "paused", "version", "lastSeen", "capabilities", "slots", "busy", "platform",
+          "id", "name", "status", "paused", "version", "lastSeen", "capabilities", "slots", "busy", "sessions", "platform",
           "architecture", "hostname", "cores", "load", "uptimeSeconds", "connectedAt", "cpuPercent", "memoryBytes",
           "memoryLimitBytes", "availableBytes", "gpuAvailable", "gpuPercent", "gpuMemoryBytes", "gpuMemoryLimitBytes",
           "scratchRecovery", "recoveredScratch", "unresolvedScratch"
@@ -1605,7 +1656,9 @@
           "memoryBytes": {"$ref": "#/components/schemas/Bytes"},
           "memoryLimitBytes": {"$ref": "#/components/schemas/Bytes", "description": "Zero for an unknown or unlimited memory limit."},
           "availableBytes": {"$ref": "#/components/schemas/Bytes", "description": "Free scratch disk space."},
-          "gpuAvailable": {"type": "boolean"},
+          "sessions": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+          "telemetry": {"type": "array", "items": {"$ref": "#/components/schemas/Telemetry"}},
+          "gpuAvailable": {"type": "boolean", "description": "At least one verified hardware encoder is available. GPU usage and memory metrics may be null."},
           "gpuPercent": {"type": ["number", "null"], "minimum": 0},
           "gpuMemoryBytes": {"anyOf": [{"$ref": "#/components/schemas/Bytes"}, {"type": "null"}]},
           "gpuMemoryLimitBytes": {"anyOf": [{"$ref": "#/components/schemas/Bytes"}, {"type": "null"}]},
@@ -1745,6 +1798,7 @@
             "description": "Require confirmed SDR H.264 streams. Unknown or conflicting metadata cannot satisfy this condition."
           },
           "flags": {"$ref": "#/components/schemas/Flags"},
+          "acceleration": {"$ref": "#/components/schemas/Acceleration"},
           "fallbackFlags": {"$ref": "#/components/schemas/Flags"},
           "outputMode": {"type": "string", "enum": ["adjacent", "overwrite"]},
           "prefix": {"type": "string", "maxLength": 128},
@@ -2003,6 +2057,9 @@
           "finishedAt": {"$ref": "#/components/schemas/Timestamp"},
           "outcome": {"type": "string"},
           "reason": {"$ref": "#/components/schemas/Reason"},
+          "gpuId": {"type": "string"},
+          "backend": {"type": "string"},
+          "encoder": {"type": "string"},
           "fallback": {"type": "boolean"}
         }
       },

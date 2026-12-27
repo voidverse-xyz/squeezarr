@@ -152,7 +152,7 @@ func (w *workLoop) serve() error {
 }
 
 func (w *workLoop) pulse() error {
-	m, err := w.meter.sample(w.spool)
+	m, err := w.meter.sample(w.spool, w.hello.Capabilities.Devices)
 	if err != nil {
 		return err
 	}
@@ -221,7 +221,13 @@ func (w *workLoop) start(o offer) error {
 	if w.cfg.HomeLAN != (o.Stage != "") {
 		return ErrProtocol
 	}
-	if len(w.jobs) >= w.hello.Slots || !slices.Contains(w.roots, o.RootID) || !supports(w.hello.Capabilities, o.Args) {
+	busy := 0
+	for _, job := range w.jobs {
+		if job.offer.DeviceID == o.DeviceID {
+			busy++
+		}
+	}
+	if len(w.jobs) >= w.hello.Slots || !slices.Contains(w.roots, o.RootID) || !supports(w.hello.Capabilities, o.Args, o.DeviceID, busy) {
 		return ErrProtocol
 	}
 	free, err := available(w.spool)

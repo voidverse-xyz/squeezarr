@@ -11,21 +11,23 @@ import (
 // Plan is the immutable policy snapshot for one attempt. Args contains only
 // typed and validated output options. The executor owns paths and global flags.
 type Plan struct {
-	ProfileID         string   `json:"profileId"`
-	OutputMode        string   `json:"outputMode"`
-	Prefix            string   `json:"prefix"`
-	Suffix            string   `json:"suffix"`
-	Extension         string   `json:"extension"`
-	Format            string   `json:"format"`
-	Args              []string `json:"args"`
-	Encoder           string   `json:"encoder"`
-	RequiredEncoders  []string `json:"requiredEncoders"`
-	Filters           []string `json:"filters"`
-	DeleteOnReject    bool     `json:"deleteOnReject"`
-	MinSavingsBytes   int64    `json:"minSavingsBytes,string"`
-	MinSavingsPercent float64  `json:"minSavingsPercent"`
-	RequireSDRH264    bool     `json:"requireSdrH264"`
-	Fallback          bool     `json:"fallback"`
+	Acceleration      *Acceleration `json:"acceleration,omitempty"`
+	DeviceID          string        `json:"deviceId,omitempty"`
+	ProfileID         string        `json:"profileId"`
+	OutputMode        string        `json:"outputMode"`
+	Prefix            string        `json:"prefix"`
+	Suffix            string        `json:"suffix"`
+	Extension         string        `json:"extension"`
+	Format            string        `json:"format"`
+	Args              []string      `json:"args"`
+	Encoder           string        `json:"encoder"`
+	RequiredEncoders  []string      `json:"requiredEncoders"`
+	Filters           []string      `json:"filters"`
+	DeleteOnReject    bool          `json:"deleteOnReject"`
+	MinSavingsBytes   int64         `json:"minSavingsBytes,string"`
+	MinSavingsPercent float64       `json:"minSavingsPercent"`
+	RequireSDRH264    bool          `json:"requireSdrH264"`
+	Fallback          bool          `json:"fallback"`
 }
 
 var errIncompatibleFallback = errors.New("incompatible_fallback")
@@ -38,7 +40,7 @@ func BuildPlan(p Profile, filename string, facts Facts) (Plan, error) {
 // BuildFallbackPlan remains separate so the scheduler must explicitly choose
 // and record the plan it dispatches. Both plans must work for this source.
 func BuildFallbackPlan(p Profile, filename string, facts Facts) (Plan, error) {
-	if p.FallbackFlags == "" {
+	if !HasFallback(p) {
 		return Plan{}, errors.New("fallback_disabled")
 	}
 	_, fallback, err := buildPlans(p, filename, facts)
@@ -59,7 +61,7 @@ func buildPlans(p Profile, filename string, facts Facts) (Plan, Plan, error) {
 func (p compiledProfile) plans(filename string, facts Facts) (Plan, Plan, error) {
 	ext := normalizeExtension(path.Ext(filename))
 	plan := Plan{
-		ProfileID: p.ID, OutputMode: p.OutputMode, Extension: ext, Filters: slices.Clone(p.Filters),
+		Acceleration: p.Acceleration, ProfileID: p.ID, OutputMode: p.OutputMode, Extension: ext, Filters: slices.Clone(p.Filters),
 		DeleteOnReject: p.DeleteOnReject, MinSavingsBytes: p.Rules.MinSavingsBytes,
 		MinSavingsPercent: p.Rules.MinSavingsPercent, RequireSDRH264: p.RequireSDRH264,
 	}
@@ -78,8 +80,21 @@ func (p compiledProfile) plans(filename string, facts Facts) (Plan, Plan, error)
 	}
 	plan.Format = format
 	primary, before, err := p.primary.apply(plan, facts.Streams)
-	if err != nil || p.FallbackFlags == "" {
-		return primary, Plan{}, err
+	if err != nil {
+		return Plan{}, Plan{}, err
+	}
+	if p.Acceleration != nil {
+		// A queued universal policy carries no executable flags. Only
+		// Resolve can bind it to a verified device or software format.
+		if !HasFallback(p.Profile) {
+			return plan, Plan{}, nil
+		}
+		fallback := plan
+		fallback.Fallback = true
+		return plan, fallback, nil
+	}
+	if !HasFallback(p.Profile) {
+		return primary, Plan{}, nil
 	}
 	fallback, after, err := p.fallback.apply(plan, facts.Streams)
 	if err != nil || primary.Encoder == fallback.Encoder || !compatibleTracks(before, after) {
@@ -237,6 +252,9 @@ func validateTrack(t trackPlan) error {
 	}
 	if t.input.Disposition["attached_pic"] != 0 && t.encoder != "copy" {
 		return errors.New("unsafe_cover_art_conversion")
+	}
+	if Backend(t.encoder) != "cpu" && t.pixelFormat == "" && decodedFormat(t.input.PixelFormat) != "yuv420p" {
+		return errors.New("explicit_pixel_format_required")
 	}
 	if t.encoder == "copy" {
 		if t.input.Type == "audio" && (t.channels != 0 || t.sampleRate != 0 || t.layout != "") {

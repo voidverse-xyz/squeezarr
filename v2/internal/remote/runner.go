@@ -185,7 +185,7 @@ func (s *runner) prove(ctx context.Context) error {
 		return err
 	}
 	s.roots = request.Roots
-	sample, err := s.meter.sample(s.spool)
+	sample, err := s.meter.sample(s.spool, s.hello.Capabilities.Devices)
 	if err != nil {
 		return err
 	}

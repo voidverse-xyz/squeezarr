@@ -46,7 +46,7 @@ func sampleMovie(t *testing.T, e Engine) *os.File {
 	output := newScratch(t)
 	args := []string{
 		"-nostdin", "-v", "error", "-xerror", "-f", "srt", "-i", sourceName,
-		"-f", "lavfi", "-i", "testsrc2=size=128x96:rate=25:duration=3",
+		"-f", "lavfi", "-i", "testsrc2=size=256x144:rate=25:duration=3,setparams=color_trc=bt709:color_primaries=bt709:colorspace=bt709",
 		"-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=3",
 		"-map", "1:v", "-map", "2:a", "-map", "0:s", "-c:v", "libx264", "-threads", "1",
 		"-crf", "0", "-color_trc", "bt709", "-pix_fmt", "yuv420p",

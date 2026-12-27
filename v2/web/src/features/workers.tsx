@@ -1,6 +1,7 @@
 import { Cpu, Server } from "lucide-react";
 import type { System, Worker } from "@/api/contracts";
 import { Badge, Details, Empty } from "@/components/ui";
+import { DeviceCard, EncoderFormats } from "@/features/devices";
 import { ActiveJobs } from "@/features/activity";
 import { useLanguage } from "@/hooks/language";
 import { useMonitor } from "@/hooks/monitor";
@@ -40,23 +41,8 @@ function Metrics({ worker }: { worker: Worker }) {
                     [t.memory, bytes(worker.memoryBytes)],
                     [t.memoryLimit, bytes(worker.memoryLimitBytes)],
                     [t.scratchSpace, bytes(worker.availableBytes)],
-                    [
-                        t.gpu,
-                        worker.gpuAvailable
-                            ? worker.gpuPercent == null
-                                ? "—"
-                                : percent(worker.gpuPercent)
-                            : t.statuses.unavailable,
-                    ],
                 ]}
             />
-            {worker.gpuAvailable && (
-                <Details
-                    fields={[
-                        [t.graphicsMemory, bytes(worker.gpuMemoryBytes) + " / " + bytes(worker.gpuMemoryLimitBytes)],
-                    ]}
-                />
-            )}
             {worker.scratchRecovery && worker.recoveredScratch != null && (
                 <p>
                     {t.recoveredScratch} · {worker.recoveredScratch.toLocaleString(locale)}
@@ -95,6 +81,7 @@ function WorkerCard({ worker, disabled }: { worker: Worker; disabled: boolean })
                         <h3>{t.capabilities}</h3>
                         {worker.status === "unavailable" && <p>{t.preflightFailed}</p>}
                         {worker.capabilities.hardwareStatus === "device_access_blocked" && <p>{t.hardwareBlocked}</p>}
+                        {worker.capabilities.hardwareStatus === "unavailable" && <p>{t.hardwareFailed}</p>}
                         <Details
                             fields={[
                                 [t.encoders, worker.capabilities.encoders?.join(", ") || "—"],
@@ -103,8 +90,17 @@ function WorkerCard({ worker, disabled }: { worker: Worker; disabled: boolean })
                                 [t.landlock, worker.capabilities.landlockAbi || "—"],
                             ]}
                         />
+                        {!!worker.capabilities.software?.length && (
+                            <details>
+                                <summary>{t.softwareFormats}</summary>
+                                <EncoderFormats formats={worker.capabilities.software} />
+                            </details>
+                        )}
                     </div>
                 )}
+                {worker.capabilities?.devices?.map((device) => (
+                    <DeviceCard key={device.id} worker={worker} device={device} />
+                ))}
                 <div className="actions">
                     {worker.paused && <Badge status="paused" />}
                     <button className="button small" disabled={disabled || pending} onClick={toggle}>

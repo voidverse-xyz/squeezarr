@@ -3,11 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"math/rand/v2"
-	"slices"
 	"time"
+
+	"squeezarr/v2/internal/media"
 )
 
 type Kind string
@@ -36,6 +36,7 @@ type Task struct {
 	Attempts      int
 	WorkerID      string
 	WorkerSession string
+	DeviceID      string
 	ManualResult  string
 	DurationMS    int64
 	Fallback      bool
@@ -110,52 +111,11 @@ func (s *Store) Claim(ctx context.Context, kind Kind, worker string) (*Task, err
 	return s.claim(ctx, kind, worker, nil)
 }
 
-// Offer describes one idle, preflighted slot. Selection and ownership are
-// decided together so an incompatible worker cannot consume a job attempt.
-type Offer struct {
-	WorkerID       string
-	Session        string
-	Roots          []string
-	Encoders       []string
-	Overwrite      bool
-	MaxSourceBytes int64
-}
-
-func (s *Store) ClaimEncode(ctx context.Context, offer Offer) (*Task, error) {
-	if offer.WorkerID == "" || len(offer.Roots) == 0 || offer.MaxSourceBytes <= 0 {
-		return nil, nil
-	}
-	return s.claim(ctx, Transcode, offer.WorkerID, &offer)
-}
-
-func (s *Store) claim(ctx context.Context, kind Kind, worker string, offer *Offer) (*Task, error) {
-	t := &Task{Kind: kind, Lease: ID(), WorkerID: worker}
-	err := s.write(ctx, func(tx *sql.Tx) error {
-		now := s.now()
-		extra := ""
-		args := []any{kind, now, worker}
-		if offer != nil {
-			t.WorkerSession = offer.Session
-			roots, _ := json.Marshal(offer.Roots)
-			encoders, _ := json.Marshal(offer.Encoders)
-			extra = ` AND j.root_id IN (SELECT value FROM json_each(?))
-    AND f.bytes BETWEEN 1 AND ?
-    AND (json_extract(j.plan,'$.outputMode')='adjacent' OR ?)
-    AND (NOT EXISTS(SELECT 1 FROM json_each(j.plan,'$.requiredEncoders') codec
-           WHERE codec.value NOT IN (SELECT value FROM json_each(?)))
-      OR (j.fallback IS NOT NULL AND NOT EXISTS(SELECT 1 FROM json_each(j.fallback,'$.requiredEncoders') codec
-           WHERE codec.value NOT IN (SELECT value FROM json_each(?)))))`
-			args = append(args, string(roots), offer.MaxSourceBytes, offer.Overwrite, string(encoders), string(encoders))
-		}
-		var fallback string
-		err := tx.QueryRowContext(ctx, `SELECT j.id,j.root_id,coalesce(j.file_id,''),coalesce(f.path,''),
-   coalesce(f.identity,''),coalesce(f.bytes,0),j.generation,j.profile_id,j.profile_revision,
-   coalesce(j.plan,''),j.attempts,r.epoch,s.admission,coalesce(f.duration_ms,0),coalesce(j.fallback,'')
-   FROM jobs j JOIN roots r ON r.id=j.root_id CROSS JOIN settings s
+const claimable = `   FROM jobs j JOIN roots r ON r.id=j.root_id CROSS JOIN settings s
    LEFT JOIN files f ON f.id=j.file_id
    WHERE j.kind=? AND j.finished_at=0 AND j.status IN ('pending','waiting') AND j.due_at<=?
    AND (j.kind='scan' OR NOT EXISTS (SELECT 1 FROM workers w WHERE w.id=? AND w.paused))
-   AND j.manual_result='' AND s.paused=0 AND `+readyRoot+`
+   AND j.manual_result='' AND s.paused=0 AND ` + readyRoot + `
    AND (j.file_id IS NULL OR (f.removed_at=0 AND f.generation=j.generation AND f.status IN ('pending','queued')
       AND NOT EXISTS(SELECT 1 FROM publications p WHERE p.file_id=j.file_id AND p.settled_at=0)
       AND NOT EXISTS(SELECT 1 FROM removals d WHERE d.file_id=j.file_id AND d.settled_at=0)
@@ -164,36 +124,48 @@ func (s *Store) claim(ctx context.Context, kind Kind, worker string, offer *Offe
        SELECT 1 FROM jobs sibling WHERE sibling.file_id=j.file_id AND sibling.finished_at=0 AND sibling.priority<1000000))
       AND NOT EXISTS(SELECT 1 FROM jobs owner WHERE owner.file_id=j.file_id AND owner.status='running')))
    AND (r.trial=0 OR NOT EXISTS(SELECT 1 FROM jobs busy JOIN roots peer ON peer.id=busy.root_id
-     WHERE peer.storage_group=r.storage_group AND busy.status='running'))`+extra+`
+     WHERE peer.storage_group=r.storage_group AND busy.status='running'))`
+
+func (s *Store) claim(ctx context.Context, kind Kind, worker string, choice *assignment) (*Task, error) {
+	t := &Task{Kind: kind, Lease: ID(), WorkerID: worker}
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		now := s.now()
+		extra := ""
+		args := []any{kind, now, worker}
+		var attemptPlan any
+		var backend, encoder string
+		if choice != nil {
+			extra = " AND j.id=? AND j.revision=? AND j.root_id=? AND f.bytes=? AND j.plan=? AND coalesce(j.fallback,'')=?"
+			args = append(args, choice.id, choice.revision, choice.root, choice.size, choice.primary, choice.fallback)
+		}
+		err := tx.QueryRowContext(ctx, `SELECT j.id,j.root_id,coalesce(j.file_id,''),coalesce(f.path,''),
+   coalesce(f.identity,''),coalesce(f.bytes,0),j.generation,j.profile_id,j.profile_revision,
+   coalesce(j.plan,''),j.attempts,r.epoch,s.admission,coalesce(f.duration_ms,0)
+`+claimable+` `+extra+`
    ORDER BY j.priority,j.created_at,j.id LIMIT 1`, args...).Scan(&t.ID, &t.RootID, &t.FileID, &t.Path,
-			&t.Identity, &t.Bytes, &t.Generation, &t.ProfileID, &t.Revision, &t.Plan, &t.Attempts, &t.Epoch, &t.Admission, &t.DurationMS, &fallback)
+			&t.Identity, &t.Bytes, &t.Generation, &t.ProfileID, &t.Revision, &t.Plan, &t.Attempts, &t.Epoch, &t.Admission, &t.DurationMS)
 		if err != nil {
 			return err
 		}
-		if offer != nil && fallback != "" {
-			var plan struct {
-				Required []string `json:"requiredEncoders"`
+		if choice != nil {
+			t.WorkerSession = choice.session
+			t.DeviceID = choice.plan.DeviceID
+			t.Fallback = choice.plan.Fallback
+			t.Plan = choice.selected
+			encoder = choice.plan.Encoder
+			if t.DeviceID != "" {
+				encoder = media.HardwareEncoder(choice.plan.Args)
 			}
-			if err := json.Unmarshal([]byte(t.Plan), &plan); err != nil {
-				return err
-			}
-			for _, codec := range plan.Required {
-				if !slices.Contains(offer.Encoders, codec) {
-					t.Fallback = true
-					break
-				}
-			}
-			if t.Fallback {
-				t.Plan = fallback
-			}
+			backend = media.Backend(encoder)
+			attemptPlan = t.Plan
 		}
 		t.Attempts++
 		if err := changed(tx.ExecContext(ctx, `UPDATE jobs SET status='running',lease=?,attempts=?,started_at=?,
      worker_id=?,reason='',progress=NULL,speed=0,fps=0,eta_seconds=0 WHERE id=? AND status IN ('pending','waiting')`, t.Lease, t.Attempts, now, worker, t.ID)); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO attempts(lease,job_id,worker_id,epoch,admission,started_at,fallback,worker_session)
-     VALUES(?,?,?,?,?,?,?,?)`, t.Lease, t.ID, worker, t.Epoch, t.Admission, now, t.Fallback, t.WorkerSession); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO attempts(lease,job_id,worker_id,epoch,admission,started_at,fallback,worker_session,gpu_id,backend,encoder,selected_plan)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, t.Lease, t.ID, worker, t.Epoch, t.Admission, now, t.Fallback, t.WorkerSession, t.DeviceID, backend, encoder, attemptPlan); err != nil {
 			return err
 		}
 		if kind == Transcode {

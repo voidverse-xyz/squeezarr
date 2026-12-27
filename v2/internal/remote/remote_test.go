@@ -107,7 +107,7 @@ func waitFor(t *testing.T, check func() bool) {
 	t.Fatal("timed out waiting for worker state")
 }
 
-func (l *lab) start(t *testing.T, tools fakeTools) Worker {
+func (l *lab) start(t *testing.T, tools executor) Worker {
 	t.Helper()
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan error, 1)

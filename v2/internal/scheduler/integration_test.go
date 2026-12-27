@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -25,7 +26,7 @@ func synthetic(t *testing.T, m *Monitor) (string, []byte) {
 	subs := filepath.Join(t.TempDir(), "sample.srt")
 	check(t, os.WriteFile(subs, []byte("1\n00:00:00,200 --> 00:00:01,500\nTest caption\n\n"), 0600))
 	cmd := exec.CommandContext(t.Context(), "/usr/bin/ffmpeg", "-nostdin", "-v", "error", "-f", "srt", "-i", subs,
-		"-f", "lavfi", "-i", "testsrc2=size=160x120:rate=25:duration=3",
+		"-f", "lavfi", "-i", "testsrc2=size=256x144:rate=25:duration=3,setparams=color_trc=bt709:color_primaries=bt709:colorspace=bt709",
 		"-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=3",
 		"-map", "1:v", "-map", "2:a", "-map", "0:s", "-c:v", "libx264", "-threads", "1", "-crf", "0",
 		"-color_trc", "bt709", "-pix_fmt", "yuv420p", "-c:a", "flac", "-c:s", "copy", name)
@@ -41,7 +42,7 @@ func TestRealProcessing(t *testing.T) {
 	if os.Getenv("SQUEEZARR_TEST_MEDIA") != "1" {
 		t.Skip("opt in inside isolated FFmpeg image")
 	}
-	for _, scenario := range []string{"adjacent", "rollback", "replace", "rejection", "retained"} {
+	for _, scenario := range []string{"adjacent", "auto", "preferred", "rollback", "replace", "rejection", "retained"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			m := testMonitor(t, engine.Engine{})
@@ -55,8 +56,17 @@ func TestRealProcessing(t *testing.T) {
 			}
 			m.mode = config.Controlled
 			policy := media.ProductionProfiles()[0]
+			offer := store.Offer{MaxSourceBytes: maxSourceSize, WorkerID: "local", Roots: []string{"library"}, Encoders: []string{"libx265"}, Overwrite: true}
+			if scenario == "auto" || scenario == "preferred" {
+				policy.Flags = ""
+				policy.Acceleration = &media.Acceleration{Mode: scenario, Codec: "hevc", BitDepth: 10}
+				// Only expose verified CPU formats even on a GPU test host.
+				caps, err := m.inspection.Preflight(ctx)
+				check(t, err)
+				offer.Software, offer.Encoders = caps.Software, caps.Encoders
+			}
 			switch scenario {
-			case "adjacent":
+			case "adjacent", "auto", "preferred":
 				policy.OutputMode = media.Adjacent
 				policy.Suffix = ".smaller"
 				m.mode = config.Adjacent
@@ -79,10 +89,13 @@ func TestRealProcessing(t *testing.T) {
 			if page.Total != 1 || page.Items[0].Status != "queued" {
 				t.Fatal(page)
 			}
-			task, err := m.DB.ClaimEncode(ctx, store.Offer{MaxSourceBytes: maxSourceSize, WorkerID: "local", Roots: []string{"library"}, Encoders: []string{"libx265"}, Overwrite: true})
+			task, err := m.DB.ClaimEncode(ctx, offer)
 			check(t, err)
 			if task == nil {
 				t.Fatal("strict encode missing")
+			}
+			if task.Fallback != (scenario == "preferred") || task.DeviceID != "" {
+				t.Fatal("unexpected CPU selection", task)
 			}
 			if err := m.execute(ctx, *task); err != nil {
 				t.Fatalf("encode: %v", err)
@@ -98,7 +111,7 @@ func TestRealProcessing(t *testing.T) {
 			totals, err := m.DB.Totals(ctx)
 			check(t, err)
 			switch scenario {
-			case "adjacent":
+			case "adjacent", "auto", "preferred":
 				if result.Status != "transcoded" || !bytes.Equal(after, before) || totals.Adjacent != result.OutputBytes {
 					t.Fatal(details, totals)
 				}
@@ -126,6 +139,11 @@ func TestRealProcessing(t *testing.T) {
 				request := <-m.manual
 				if id != request.ID {
 					t.Fatal("wrong replacement")
+				}
+				var selected media.Plan
+				check(t, json.Unmarshal([]byte(request.Plan), &selected))
+				if selected.Encoder != "libx265" || selected.Fallback != task.Fallback || selected.OutputMode != media.Overwrite {
+					t.Fatal("replacement lost the verified attempt plan", selected)
 				}
 				check(t, m.process(ctx, request))
 				details, err = m.DB.Details(ctx, task.FileID)

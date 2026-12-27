@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"path"
-	"reflect"
 	"sync"
 	"time"
 
@@ -61,6 +60,9 @@ func sourceLimit(available int64) int64 {
 func (m *Monitor) transcode(ctx context.Context, t store.Task, r config.Root, root *storage.Root) error {
 	var plan media.Plan
 	if err := json.Unmarshal([]byte(t.Plan), &plan); err != nil {
+		return engine.ErrInvalidPlan
+	}
+	if plan.DeviceID != t.DeviceID {
 		return engine.ErrInvalidPlan
 	}
 	if m.mode == config.Disabled || plan.OutputMode == media.Overwrite && m.mode != config.Controlled {
@@ -195,7 +197,7 @@ func (m *Monitor) revalidate(ctx context.Context, t store.Task, r config.Root, p
 		if c.Plan.ProfileID != t.ProfileID {
 			continue
 		}
-		if (!t.Fallback && reflect.DeepEqual(c.Plan, plan)) || (t.Fallback && c.Fallback != nil && reflect.DeepEqual(*c.Fallback, plan)) {
+		if (!t.Fallback && media.SameSelection(c.Plan, plan, t.WorkerID)) || (t.Fallback && c.Fallback != nil && media.SameSelection(*c.Fallback, plan, t.WorkerID)) {
 			return sameSource(r, t)
 		}
 	}
@@ -235,7 +237,14 @@ func (m *Monitor) encode(ctx context.Context, t store.Task, plan media.Plan, dig
 	if err = m.DB.Authorize(ctx, t); err != nil {
 		return remote.Output{}, err
 	}
-	if err = m.inspection.Encode(ctx, source, scratch, engine.Plan{Flags: plan.Args, Format: plan.Format, MaxBytes: limit}, progress); err != nil {
+	if t.DeviceID != "" {
+		m.markEncoding(t.Lease, true)
+	}
+	err = m.inspection.Encode(ctx, source, scratch, engine.Plan{DeviceID: plan.DeviceID, Flags: plan.Args, Format: plan.Format, MaxBytes: limit}, progress)
+	if t.DeviceID != "" {
+		m.markEncoding(t.Lease, false)
+	}
+	if err != nil {
 		return remote.Output{}, err
 	}
 	reader, err := os.Open(fmt.Sprintf("/proc/self/fd/%d", fd))

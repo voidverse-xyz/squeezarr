@@ -131,7 +131,7 @@ func match(profiles []media.Profile, filename string, facts media.Facts) ([]stor
 			continue
 		}
 		candidate := store.Candidate{Name: p.Name, Plan: plan, Priority: p.Priority}
-		if p.FallbackFlags != "" {
+		if media.HasFallback(p) {
 			if fallback, err := media.BuildFallbackPlan(p, filename, facts); err == nil {
 				candidate.Fallback = &fallback
 			}

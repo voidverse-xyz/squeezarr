@@ -40,11 +40,12 @@ func (w *workLoop) execute(ctx context.Context, o offer, done *completion) error
 	// Hashing a large source can outlast an encode. Keep the liveness watchdog
 	// informed without presenting hash throughput as encoding progress.
 	var last time.Time
+	var stageName string
 	sample := func(stage string, v engine.Progress) {
-		if ctx.Err() != nil || time.Since(last) < time.Second {
+		if ctx.Err() != nil || stage == stageName && time.Since(last) < time.Second {
 			return
 		}
-		last = time.Now()
+		stageName, last = stage, time.Now()
 		msg := progress{Owner: o.Owner, Stage: stage, Sample: v}
 		if msg.valid() && w.send(w.ctx, "progress", msg) != nil {
 			w.stop()
@@ -104,10 +105,20 @@ func (w *workLoop) execute(ctx context.Context, o offer, done *completion) error
 	if err != nil {
 		return engine.ErrInvalidPlan
 	}
-	plan := engine.Plan{Flags: o.Args, Format: format, MaxBytes: o.MaxBytes}
+	plan := engine.Plan{DeviceID: o.DeviceID, Flags: o.Args, Format: format, MaxBytes: o.MaxBytes}
+	if o.DeviceID != "" {
+		sample("encoding", engine.Progress{})
+	}
 	err = w.tools.Encode(ctx, source, done.file.writer, plan, func(v engine.Progress) { sample("encoding", v) })
 	if err != nil {
 		return err
+	}
+	if o.DeviceID != "" {
+		stage := "digest"
+		if w.cfg.HomeLAN {
+			stage = "copying"
+		}
+		sample(stage, engine.Progress{})
 	}
 	if err := done.file.seal(); err != nil {
 		return err

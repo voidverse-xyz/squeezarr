@@ -29,7 +29,7 @@ func (s *Store) Replacement(ctx context.Context, id, fileID string, revision int
 		}
 		var name, planJSON string
 		err = tx.QueryRowContext(ctx, `SELECT f.root_id,f.generation,f.identity,f.path,f.bytes,f.duration_ms,r.epoch,
-   s.admission,s.revision,j.profile_id,j.profile_name,CASE WHEN a.fallback THEN j.fallback ELSE j.plan END
+   s.admission,s.revision,j.profile_id,j.profile_name,coalesce(a.selected_plan,CASE WHEN a.fallback THEN j.fallback ELSE j.plan END)
    FROM files f JOIN roots r ON r.id=f.root_id CROSS JOIN settings s
    JOIN results h ON h.file_id=f.id JOIN jobs j ON j.id=h.job_id JOIN attempts a ON a.job_id=j.id
    JOIN artifacts output ON output.id=h.id AND output.file_id=f.id

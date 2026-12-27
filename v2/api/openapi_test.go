@@ -299,17 +299,19 @@ func checkFields(t *testing.T, schemaName string, model schema, fields []*ast.Fi
 func TestProjectionFields(t *testing.T) {
 	schemas := load(t).Components.Schemas
 	projections := map[string][]string{
-		"engine/preflight.go":  {"Capabilities"},
-		"media/match.go":       {"Decision"},
-		"media/profile.go":     {"Profile", "Rules"},
-		"remote/metrics.go":    {"Metrics"},
-		"scheduler/workers.go": {"Worker"},
-		"store/catalog.go":     {"Selection"},
-		"store/delete.go":      {"DeleteScope", "DeleteItem"},
-		"store/details.go":     {"Result", "Details", "DetailsFacts", "Stream", "Attempt"},
-		"store/health.go":      {"Root"},
-		"store/query.go":       {"Page", "File", "Job", "Event", "Totals", "PreviewItem"},
-		"store/settings.go":    {"Settings"},
+		"engine/capabilities.go": {"Capabilities"},
+		"media/acceleration.go":  {"Acceleration"},
+		"media/hardware.go":      {"Format", "Device", "Telemetry"},
+		"media/match.go":         {"Decision"},
+		"media/profile.go":       {"Profile", "Rules"},
+		"remote/metrics.go":      {"Metrics"},
+		"scheduler/workers.go":   {"Worker"},
+		"store/catalog.go":       {"Selection"},
+		"store/delete.go":        {"DeleteScope", "DeleteItem"},
+		"store/details.go":       {"Result", "Details", "DetailsFacts", "Stream", "Attempt"},
+		"store/health.go":        {"Root"},
+		"store/query.go":         {"Page", "File", "Job", "Event", "Totals", "PreviewItem"},
+		"store/settings.go":      {"Settings"},
 	}
 	for path, names := range projections {
 		found := map[string]bool{}
@@ -321,6 +323,10 @@ func TestProjectionFields(t *testing.T) {
 			name := decl.Name.Name
 			found[name] = true
 			switch name {
+			case "Device":
+				name = "GPU"
+			case "Format":
+				name = "EncoderFormat"
 			case "Totals":
 				name = "System"
 			case "Metrics":

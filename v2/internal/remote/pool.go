@@ -182,7 +182,7 @@ func (p *Pool) admit(ctx context.Context, s *peer, advertised []string) error {
 		}
 	}
 	sample, err := expect[Metrics](ctx, s.link, "ready")
-	if err != nil || !sample.valid() || sample.AvailableBytes <= 0 {
+	if err != nil || !sample.valid() || !sample.validTelemetry(s.worker.Capabilities.Devices) || sample.AvailableBytes <= 0 {
 		return ErrStorage
 	}
 
@@ -219,6 +219,12 @@ func (p *Pool) admit(ctx context.Context, s *peer, advertised []string) error {
 func (w Worker) clone() Worker {
 	w.Roots = slices.Clone(w.Roots)
 	w.Capabilities.Encoders = slices.Clone(w.Capabilities.Encoders)
+	w.Capabilities.Software = slices.Clone(w.Capabilities.Software)
+	w.Capabilities.Devices = slices.Clone(w.Capabilities.Devices)
+	for i, d := range w.Capabilities.Devices {
+		w.Capabilities.Devices[i].Formats = slices.Clone(d.Formats)
+		w.Capabilities.Devices[i].Errors = slices.Clone(d.Errors)
+	}
 	w.Metrics = w.Metrics.clone()
 	return w
 }
@@ -252,6 +258,15 @@ func (p *Pool) snapshot(rootID string, plan *media.Plan) []Worker {
 			continue
 		}
 		w := s.worker.clone()
+		w.Sessions = make(map[string]int, len(w.Capabilities.Devices))
+		for _, d := range w.Capabilities.Devices {
+			w.Sessions[d.ID] = 0
+		}
+		for _, job := range s.jobs {
+			if job.device != "" && job.encoding && !job.completed {
+				w.Sessions[job.device]++
+			}
+		}
 		workers = append(workers, w)
 	}
 	slices.SortFunc(workers, func(a, b Worker) int { return cmp.Compare(a.ID, b.ID) })
@@ -264,7 +279,13 @@ func (s *peer) live() bool {
 
 func (s *peer) eligible(rootID string, plan media.Plan) bool {
 	w := s.worker
-	return !w.Paused && w.Busy < w.Slots && w.AvailableBytes > 0 && slices.Contains(w.Roots, rootID) && supports(w.Capabilities, plan.Args)
+	busy := 0
+	for _, job := range s.jobs {
+		if job.device == plan.DeviceID {
+			busy++
+		}
+	}
+	return !w.Paused && w.Busy < w.Slots && w.AvailableBytes > 0 && slices.Contains(w.Roots, rootID) && supports(w.Capabilities, plan.Args, plan.DeviceID, busy)
 }
 
 func (p *Pool) Pause(workerID string, paused bool) error {

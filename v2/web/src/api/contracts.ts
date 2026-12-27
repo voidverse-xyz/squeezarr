@@ -26,6 +26,32 @@ export const root = z.object({
     files: z.number(),
 });
 
+const encoderFormat = z.object({
+    backend: z.string(),
+    encoder: z.string(),
+    bitDepth: z.literal([8, 10]),
+    pixelFormat: z.string(),
+    profile: z.string().optional(),
+});
+
+const device = z.object({
+    id: z.string(),
+    vendor: z.string(),
+    model: z.string().optional(),
+    driver: z.string().optional(),
+    limit: z.number().int().positive(),
+    formats: z.array(encoderFormat).nullish(),
+    errors: list.nullish(),
+});
+
+const telemetry = z.object({
+    id: z.string(),
+    gpuPercent: metric,
+    videoPercent: metric,
+    memoryBytes: bytes.nullish(),
+    memoryLimitBytes: bytes.nullish(),
+});
+
 export const worker = z.object({
     id: z.string(),
     name: z.string(),
@@ -41,6 +67,8 @@ export const worker = z.object({
     load: metric,
     uptimeSeconds: metric,
     connectedAt: metric,
+    telemetry: z.array(telemetry).nullish(),
+    sessions: z.record(z.string(), z.number().int().nonnegative()).nullish(),
     gpuAvailable: z.boolean().optional(),
     gpuPercent: metric,
     gpuMemoryBytes: bytes.nullish(),
@@ -60,6 +88,8 @@ export const worker = z.object({
             ffprobeVersion: z.string(),
             encoders: list.nullish(),
             hardwareStatus: z.string(),
+            devices: z.array(device).nullish(),
+            software: z.array(encoderFormat).nullish(),
         })
         .optional(),
 });
@@ -194,6 +224,9 @@ const attempt = z.object({
     outcome: z.string(),
     reason: z.string(),
     fallback: z.boolean(),
+    gpuId: z.string().optional(),
+    backend: z.string().optional(),
+    encoder: z.string().optional(),
 });
 export const attempts = page(attempt);
 
@@ -264,6 +297,33 @@ const rules = z
     })
     .partial();
 
+export const accelerationMode = z.enum(["auto", "hardware", "preferred", "cpu", "backend", "device"]);
+export const outputCodec = z.enum(["h264", "hevc", "av1", "vp9"]);
+export const backend = z.enum(["vaapi", "qsv", "nvenc"]);
+export const acceleration = z
+    .object({
+        mode: accelerationMode,
+        codec: outputCodec,
+        bitDepth: z.literal([8, 10]),
+        backend: backend.optional(),
+        workerId: z
+            .string()
+            .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/)
+            .optional(),
+        deviceId: z
+            .string()
+            .regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,95}$/)
+            .optional(),
+    })
+    .refine(
+        (value) =>
+            (value.mode === "backend") === !!value.backend &&
+            (value.mode === "device") === !!value.workerId &&
+            (value.mode === "device") === !!value.deviceId &&
+            !(value.codec === "h264" && value.bitDepth === 10) &&
+            !(value.codec === "vp9" && value.backend === "nvenc"),
+    );
+
 export const profile = z.looseObject({
     id: z.string(),
     name: z.string(),
@@ -276,6 +336,7 @@ export const profile = z.looseObject({
     filters: list,
     matchPattern: z.string(),
     flags: z.string(),
+    acceleration: acceleration.optional(),
     fallbackFlags: z.string().optional(),
     outputMode: z.enum(["adjacent", "overwrite"]),
     prefix: z.string(),
@@ -304,6 +365,8 @@ export const preview = page(
 
 export type System = z.infer<typeof system>;
 export type Root = z.infer<typeof root>;
+export type Device = z.infer<typeof device>;
+export type EncoderFormat = z.infer<typeof encoderFormat>;
 export type Worker = z.infer<typeof worker>;
 export type MediaFile = z.infer<typeof file>;
 export type Job = z.infer<typeof job>;

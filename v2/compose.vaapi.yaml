@@ -1,0 +1,10 @@
+# Worker overlay for VA-API and Intel Quick Sync. Map each approved render
+# device at its real path so the minor number and sysfs identity agree.
+services:
+    worker:
+        devices:
+            - "${SQUEEZARR_RENDER_NODE:?select an existing DRM render node}:${SQUEEZARR_RENDER_NODE}:rw"
+        group_add:
+            - "${SQUEEZARR_RENDER_GID:?set the numeric render group}"
+        environment:
+            SQUEEZARR_GPU_SLOTS: ${SQUEEZARR_GPU_SLOTS:-1}

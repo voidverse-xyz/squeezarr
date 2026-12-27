@@ -50,7 +50,7 @@ func (p *Pool) accept(s *peer, msg frame) (*renewal, error) {
 	switch msg.Type {
 	case "heartbeat":
 		beat, err := decode[pulse](msg.Body)
-		if err != nil || beat.Sequence != s.sequence+1 || len(beat.Leases) > s.worker.Slots || !beat.Metrics.valid() {
+		if err != nil || beat.Sequence != s.sequence+1 || len(beat.Leases) > s.worker.Slots || !beat.Metrics.valid() || !beat.Metrics.validTelemetry(s.worker.Capabilities.Devices) {
 			return nil, ErrProtocol
 		}
 		reply := &renewal{Sequence: beat.Sequence, Leases: []string{}}
@@ -84,6 +84,7 @@ func (p *Pool) accept(s *peer, msg frame) (*renewal, error) {
 			return nil, ErrProtocol
 		}
 		if !a.ending {
+			a.encoding = v.Stage == "encoding"
 			select {
 			case a.samples <- v:
 			default:

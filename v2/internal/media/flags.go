@@ -33,6 +33,8 @@ func normalizeExtension(ext string) string {
 var videoEncoders = map[string]string{
 	"libx265": "hevc", "libx264": "h264", "libsvtav1": "av1",
 	"libaom-av1": "av1", "libvpx-vp9": "vp9", "libvpx": "vp8",
+	"av1_vaapi": "av1", "vp9_vaapi": "vp9", "vp9_qsv": "vp9",
+	"hevc_vaapi": "hevc", "h264_vaapi": "h264",
 	"hevc_nvenc": "hevc", "h264_nvenc": "h264", "av1_nvenc": "av1",
 	"hevc_qsv": "hevc", "h264_qsv": "h264", "av1_qsv": "av1",
 	"mpeg4": "mpeg4", "mpeg2video": "mpeg2video",
@@ -119,7 +121,7 @@ func parseArgs(args []string) ([]option, error) {
 			return nil, errors.New("incompatible_encoder_params")
 		}
 	}
-	return options, nil
+	return options, validateHardware(options)
 }
 
 var parameterOwner = map[string]string{
@@ -155,7 +157,7 @@ func validOption(opt option, kind string) bool {
 	case "-threads":
 		return (kind == "" || kind == "v" || kind == "a") && integer(value, 0, 256)
 	case "-b":
-		return (kind == "" || kind == "a" || kind == "v") && bitratePattern.MatchString(value)
+		return (kind == "" || kind == "a" || kind == "v") && (bitratePattern.MatchString(value) || kind == "v" && value == "0")
 	case "-q":
 		return (kind == "" || kind == "a" || kind == "v") && decimal(value, 0, 63)
 	case "-ac":
@@ -178,6 +180,10 @@ func validOption(opt option, kind string) bool {
 	switch opt.name {
 	case "-crf":
 		return decimal(value, 0, 63)
+	case "-global_quality":
+		return integer(value, 1, 255)
+	case "-cq":
+		return integer(value, 1, 51)
 	case "-qp":
 		return integer(value, 0, 63)
 	case "-g":
@@ -243,7 +249,11 @@ func safeEncoderParams(name, value string) bool {
 			if !integer(raw, 0, 4) {
 				return false
 			}
-		case "bframes", "ref", "frame-threads", "pools", "lp":
+		case "pools":
+			if raw != "none" && !integer(raw, 0, 64) {
+				return false
+			}
+		case "bframes", "ref", "frame-threads", "lp":
 			if !integer(raw, 0, 64) {
 				return false
 			}

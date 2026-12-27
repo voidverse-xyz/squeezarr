@@ -17,24 +17,25 @@ const (
 )
 
 type Profile struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	Enabled         bool     `json:"enabled"`
-	IsDefault       bool     `json:"isDefault"`
-	Priority        int      `json:"priority"`
-	CreatedAt       int64    `json:"createdAt"`
-	FileExtensions  []string `json:"fileExtensions"`
-	MatchPattern    string   `json:"matchPattern"`
-	RequireSDRH264  bool     `json:"requireSdrH264"`
-	Flags           string   `json:"flags"`
-	OutputMode      string   `json:"outputMode"`
-	Prefix          string   `json:"prefix"`
-	Suffix          string   `json:"suffix"`
-	OutputExtension string   `json:"outputExtension"`
-	Filters         []string `json:"filters"`
-	DeleteOnReject  bool     `json:"deleteOnReject"`
-	Rules           Rules    `json:"rules"`
-	FallbackFlags   string   `json:"fallbackFlags,omitempty"`
+	Acceleration    *Acceleration `json:"acceleration,omitempty"`
+	ID              string        `json:"id"`
+	Name            string        `json:"name"`
+	Enabled         bool          `json:"enabled"`
+	IsDefault       bool          `json:"isDefault"`
+	Priority        int           `json:"priority"`
+	CreatedAt       int64         `json:"createdAt"`
+	FileExtensions  []string      `json:"fileExtensions"`
+	MatchPattern    string        `json:"matchPattern"`
+	RequireSDRH264  bool          `json:"requireSdrH264"`
+	Flags           string        `json:"flags"`
+	OutputMode      string        `json:"outputMode"`
+	Prefix          string        `json:"prefix"`
+	Suffix          string        `json:"suffix"`
+	OutputExtension string        `json:"outputExtension"`
+	Filters         []string      `json:"filters"`
+	DeleteOnReject  bool          `json:"deleteOnReject"`
+	Rules           Rules         `json:"rules"`
+	FallbackFlags   string        `json:"fallbackFlags,omitempty"`
 }
 
 // Rules are conjunctive. Alternatives within one list are disjunctive.
@@ -89,6 +90,19 @@ func Builtins() []Profile {
 			Filters: []string{},
 		},
 	}
+}
+
+// Templates are offered in the profile editor without changing installed rules.
+func Templates() []Profile {
+	amd := Profile{
+		ID: "amd-hevc-10", Name: "AMD VA-API · HEVC 10-bit", Priority: 5,
+		RequireSDRH264: true, FileExtensions: []string{"mkv"},
+		Rules:      Rules{Containers: []string{"matroska"}},
+		OutputMode: Adjacent, Suffix: ".hevc", OutputExtension: "mkv",
+		Flags:   "-map 0 -c copy -c:v hevc_vaapi -qp 24 -pix_fmt:v p010le",
+		Filters: []string{AcceptMinimalSize},
+	}
+	return append(ProductionProfiles(), amd)
 }
 
 // ProductionProfiles is an explicit opt-in. Never append it to a fresh install
@@ -161,6 +175,9 @@ func validateProfileFields(p Profile) error {
 	}
 	if err := validateRules(p.Rules); err != nil {
 		return err
+	}
+	if p.Acceleration != nil && (!p.Acceleration.valid() || p.Flags != "" || p.FallbackFlags != "") {
+		return errors.New("invalid_acceleration")
 	}
 	if err := validateFlags(p.Flags); err != nil {
 		return err

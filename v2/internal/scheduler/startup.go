@@ -43,6 +43,9 @@ func (m *Monitor) inspectorUnavailable(ctx context.Context) {
 	changed := m.local.Status != "unavailable"
 	m.local.Status = "unavailable"
 	m.local.Capabilities.Encoders = []string{}
+	m.local.Capabilities.Devices = nil
+	m.local.Capabilities.Software = nil
+	m.local.Capabilities.HardwareStatus = ""
 	m.mu.Unlock()
 	if !changed {
 		return

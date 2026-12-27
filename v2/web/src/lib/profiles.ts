@@ -1,4 +1,4 @@
-import type { Profile } from "../api/contracts.ts";
+import { acceleration, type Profile, type Worker } from "../api/contracts.ts";
 import { newId } from "../api/client.ts";
 
 export const listRules = [
@@ -44,6 +44,38 @@ export function createProfile(source?: Profile): Profile {
         filters: [],
         deleteOnReject: false,
     };
+}
+
+export function deviceChoices(workers: Worker[], codec: string, depth: number) {
+    return workers.flatMap((worker) =>
+        (worker.slots === 0 ? [] : (worker.capabilities?.devices ?? []))
+            .filter((device) =>
+                device.formats?.some(
+                    (format) => format.encoder === codec + "_" + format.backend && format.bitDepth === depth,
+                ),
+            )
+            .map((device) => ({
+                value: worker.id + "/" + device.id,
+                label: [worker.name, worker.name === worker.id ? "" : worker.id, device.vendor, device.model, device.id]
+                    .filter(Boolean)
+                    .join(" · "),
+            })),
+    );
+}
+
+function formAcceleration(form: FormData) {
+    const mode = form.get("acceleration");
+    if (!mode || mode === "custom") return undefined;
+    const [workerId, deviceId, extra] = String(form.get("device") ?? "").split("/");
+    const result = acceleration.safeParse({
+        mode,
+        codec: form.get("codec"),
+        bitDepth: Number(form.get("bitDepth")),
+        ...(mode === "backend" && { backend: form.get("backend") }),
+        ...(mode === "device" && { workerId, deviceId }),
+    });
+    if (!result.success || (mode === "device" && extra !== undefined)) throw new Error("invalid_acceleration");
+    return result.data;
 }
 
 export function formProfile(profile: Profile, form: FormData): Profile {
@@ -92,6 +124,7 @@ export function formProfile(profile: Profile, form: FormData): Profile {
     rules.minSavingsBytes = bytes("minSavingsBytes");
     rules.minSavingsPercent = Number(text("minSavingsPercent"));
 
+    const target = formAcceleration(form);
     const filters = new Set(profile.filters);
     for (const filter of ["accept-minimal-size", "same-file"]) {
         if (form.has(filter)) filters.add(filter);
@@ -106,8 +139,9 @@ export function formProfile(profile: Profile, form: FormData): Profile {
         matchPattern: raw("matchPattern"),
         fileExtensions: list("fileExtensions").map((ext) => ext.replace(/^\./, "")),
         outputMode: text("outputMode") === "overwrite" ? "overwrite" : "adjacent",
-        flags: text("flags"),
-        fallbackFlags: text("fallbackFlags"),
+        acceleration: target,
+        flags: target ? "" : text("flags"),
+        fallbackFlags: target ? "" : text("fallbackFlags"),
         prefix: raw("prefix"),
         suffix: raw("suffix"),
         outputExtension: text("outputExtension"),

@@ -9,6 +9,7 @@ import (
 
 	"squeezarr/v2/internal/config"
 	"squeezarr/v2/internal/engine"
+	"squeezarr/v2/internal/media"
 	"squeezarr/v2/internal/remote"
 	"squeezarr/v2/internal/store"
 )
@@ -23,6 +24,7 @@ type Worker struct {
 	Capabilities engine.Capabilities `json:"capabilities"`
 	Slots        int                 `json:"slots"`
 	Busy         int                 `json:"busy"`
+	Sessions     map[string]int      `json:"sessions"`
 	remote.Metrics
 }
 
@@ -66,6 +68,7 @@ func (m *Monitor) Workers() []Worker {
 	}
 	m.mu.Unlock()
 	local.Metrics = remote.Resources()
+	local.Telemetry = engine.SampleDevices(local.Capabilities.Devices)
 	local.AvailableBytes, _ = freeSpace(m.scratch)
 	workers := []Worker{local}
 	if m.pool != nil {
@@ -79,10 +82,37 @@ func (m *Monitor) Workers() []Worker {
 			}
 			workers = append(workers, Worker{ID: w.ID, Name: w.Name, Status: status, Paused: w.Paused,
 				Version: w.Version, LastSeen: w.LastSeen, Capabilities: w.Capabilities, Slots: w.Slots, Busy: w.Busy,
-				Metrics: w.Metrics})
+				Sessions: w.Sessions, Metrics: w.Metrics})
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range workers {
+		worker := &workers[i]
+		worker.GPUAvailable = worker.Capabilities.HasGPU()
+		if worker.ID != "local" {
+			continue
+		}
+		worker.Sessions = make(map[string]int, len(worker.Capabilities.Devices))
+		for _, gpu := range worker.Capabilities.Devices {
+			worker.Sessions[gpu.ID] = 0
+		}
+		for _, op := range m.active {
+			if op.encoding && op.task.WorkerID == worker.ID {
+				worker.Sessions[op.task.DeviceID]++
+			}
 		}
 	}
 	return workers
+}
+
+func (m *Monitor) markEncoding(lease string, active bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if op, ok := m.active[lease]; ok {
+		op.encoding = active
+		m.active[lease] = op
+	}
 }
 
 func (m *Monitor) PauseWorker(ctx context.Context, id string, paused bool) error {
@@ -113,6 +143,21 @@ func (m *Monitor) blocked(id string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return time.Now().Before(m.backoff[id])
+}
+
+// Worker IDs cannot contain slashes, so a transient GPU error does not
+// exclude the same worker's CPU or its other devices from the next retry.
+func (m *Monitor) readyDevices(worker string, devices []media.Device) []media.Device {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	var ready []media.Device
+	for _, d := range devices {
+		if !now.Before(m.backoff[worker+"/"+d.ID]) {
+			ready = append(ready, d)
+		}
+	}
+	return ready
 }
 
 func (m *Monitor) coolDown(id string) {
@@ -173,7 +218,7 @@ func (m *Monitor) capacity() []capacity {
 			ids = append(ids, r.ID)
 		}
 		offers = append(offers, capacity{
-			offer: store.Offer{WorkerID: "local", Roots: ids, Encoders: local.Capabilities.Encoders},
+			offer: store.Offer{WorkerID: "local", Roots: ids, Encoders: local.Capabilities.Encoders, Devices: m.readyDevices("local", local.Capabilities.Devices), Software: local.Capabilities.Software},
 			slots: local.Slots, available: scratch,
 		})
 	}
@@ -183,10 +228,38 @@ func (m *Monitor) capacity() []capacity {
 				continue
 			}
 			offers = append(offers, capacity{
-				offer: store.Offer{WorkerID: w.ID, Session: w.Session, Roots: w.Roots, Encoders: w.Capabilities.Encoders},
+				offer: store.Offer{WorkerID: w.ID, Session: w.Session, Roots: w.Roots, Encoders: w.Capabilities.Encoders, Devices: m.readyDevices(w.ID, w.Capabilities.Devices), Software: w.Capabilities.Software},
 				slots: w.Slots, available: w.AvailableBytes,
 			})
 		}
+	}
+	return offers
+}
+
+// Recompute availability after every reservation. All backends on a single
+// device share one budget, scoped by the worker that owns the device.
+func availableOffers(capacities []capacity, active map[string]*store.Task, overwrite bool) []store.Offer {
+	var offers []store.Offer
+	for _, c := range capacities {
+		offer := c.offer
+		offer.Overwrite = overwrite
+		offer.MaxSourceBytes = c.maxSourceBytes(active)
+		if offer.MaxSourceBytes == 0 {
+			continue
+		}
+		offer.Devices = make([]media.Device, 0, len(c.offer.Devices))
+		for _, gpu := range c.offer.Devices {
+			busy := 0
+			for _, t := range active {
+				if t.WorkerID == offer.WorkerID && t.DeviceID == gpu.ID {
+					busy++
+				}
+			}
+			if busy < gpu.Limit {
+				offer.Devices = append(offer.Devices, gpu)
+			}
+		}
+		offers = append(offers, offer)
 	}
 	return offers
 }
@@ -202,16 +275,10 @@ func (m *Monitor) dispatch(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		for _, target := range m.capacity() {
-			if len(active) >= maxConcurrent || !m.verifierReady() {
-				break
-			}
-			target.offer.Overwrite = m.mode == config.Controlled
-			target.offer.MaxSourceBytes = target.maxSourceBytes(active)
-			if target.offer.MaxSourceBytes == 0 {
-				continue
-			}
-			task, err := m.DB.ClaimEncode(ctx, target.offer)
+		capacities := m.capacity()
+		for len(active) < maxConcurrent && m.verifierReady() {
+			offers := availableOffers(capacities, active, m.mode == config.Controlled)
+			task, err := m.DB.ClaimEncode(ctx, offers...)
 			if err != nil {
 				if ctx.Err() == nil {
 					slog.Error("cannot assign encode")
@@ -219,7 +286,7 @@ func (m *Monitor) dispatch(ctx context.Context) {
 				break
 			}
 			if task == nil {
-				continue
+				break
 			}
 			active[task.Lease] = task
 			tasks.Go(func() {

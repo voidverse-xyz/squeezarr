@@ -15,6 +15,8 @@ import (
 )
 
 type assignment struct {
+	encoding  bool
+	device    string
 	owner     owner
 	limit     int64
 	deadline  time.Time
@@ -57,7 +59,7 @@ func (p *Pool) reserve(ctx context.Context, workerID string, j Job, o offer) (*p
 	if remaining < j.MaxBytes {
 		return nil, nil, ErrCapacity
 	}
-	a := &assignment{owner: o.Owner, limit: j.MaxBytes, deadline: time.Now().Add(ackTimeout),
+	a := &assignment{device: o.DeviceID, owner: o.Owner, limit: j.MaxBytes, deadline: time.Now().Add(ackTimeout),
 		samples: make(chan progress, 1), acknowledged: make(chan struct{}), result: make(chan result, 1), cleaned: make(chan bool, 1)}
 	s.jobs[j.Lease] = a
 	s.worker.Busy = len(s.jobs)
@@ -68,7 +70,7 @@ func (p *Pool) Encode(ctx context.Context, workerID string, j Job, notify func(e
 	o := offer{
 		Owner: owner{ID: j.ID, Lease: j.Lease, Scratch: rand.Text()}, RootID: j.RootID,
 		RelativePath: j.RelativePath, ExpectedSHA256: j.ExpectedSHA256,
-		Args: slices.Clone(j.Plan.Args), Extension: j.Plan.Extension, MaxBytes: j.MaxBytes,
+		DeviceID: j.Plan.DeviceID, Args: slices.Clone(j.Plan.Args), Extension: j.Plan.Extension, MaxBytes: j.MaxBytes,
 	}
 	if p.cfg.HomeLAN {
 		o.Stage = storage.RenderPath(o.RelativePath, o.Owner.Lease)

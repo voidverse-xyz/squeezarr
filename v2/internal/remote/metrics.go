@@ -4,36 +4,41 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"squeezarr/v2/internal/engine"
+	"squeezarr/v2/internal/media"
 )
 
 var startedAt = time.Now()
 
 // Uptime measures this service, while load is the host's one-minute average.
-// The sandbox currently grants no GPU access. Keep unmeasurable GPU values
-// null so they are never presented as an idle device.
+// The monitor derives GPU availability from verified encoders. Do not
+// accept self-reported availability or invent utilisation measurements.
 type Metrics struct {
-	Platform            string   `json:"platform"`
-	Architecture        string   `json:"architecture"`
-	Hostname            string   `json:"hostname"`
-	Cores               int      `json:"cores"`
-	Load                *float64 `json:"load"`
-	UptimeSeconds       int64    `json:"uptimeSeconds"`
-	ConnectedAt         int64    `json:"connectedAt"`
-	CPUPercent          float64  `json:"cpuPercent"`
-	MemoryBytes         int64    `json:"memoryBytes,string"`
-	MemoryLimitBytes    int64    `json:"memoryLimitBytes,string"`
-	AvailableBytes      int64    `json:"availableBytes,string"`
-	GPUAvailable        bool     `json:"gpuAvailable"`
-	GPUPercent          *float64 `json:"gpuPercent"`
-	GPUMemoryBytes      *int64   `json:"gpuMemoryBytes,string"`
-	GPUMemoryLimitBytes *int64   `json:"gpuMemoryLimitBytes,string"`
-	ScratchRecovery     bool     `json:"scratchRecovery"`
-	RecoveredScratch    int      `json:"recoveredScratch"`
-	UnresolvedScratch   int      `json:"unresolvedScratch"`
+	Telemetry           []media.Telemetry `json:"telemetry,omitempty"`
+	Platform            string            `json:"platform"`
+	Architecture        string            `json:"architecture"`
+	Hostname            string            `json:"hostname"`
+	Cores               int               `json:"cores"`
+	Load                *float64          `json:"load"`
+	UptimeSeconds       int64             `json:"uptimeSeconds"`
+	ConnectedAt         int64             `json:"connectedAt"`
+	CPUPercent          float64           `json:"cpuPercent"`
+	MemoryBytes         int64             `json:"memoryBytes,string"`
+	MemoryLimitBytes    int64             `json:"memoryLimitBytes,string"`
+	AvailableBytes      int64             `json:"availableBytes,string"`
+	GPUAvailable        bool              `json:"gpuAvailable"`
+	GPUPercent          *float64          `json:"gpuPercent"`
+	GPUMemoryBytes      *int64            `json:"gpuMemoryBytes,string"`
+	GPUMemoryLimitBytes *int64            `json:"gpuMemoryLimitBytes,string"`
+	ScratchRecovery     bool              `json:"scratchRecovery"`
+	RecoveredScratch    int               `json:"recoveredScratch"`
+	UnresolvedScratch   int               `json:"unresolvedScratch"`
 }
 
 func (m Metrics) valid() bool {
@@ -46,6 +51,7 @@ func (m Metrics) valid() bool {
 }
 
 func (m Metrics) clone() Metrics {
+	m.Telemetry = slices.Clone(m.Telemetry)
 	if m.Load != nil {
 		load := *m.Load
 		m.Load = &load
@@ -81,12 +87,13 @@ func Resources() Metrics {
 	return local.latest.clone()
 }
 
-func (m *meter) sample(dir *os.File) (Metrics, error) {
+func (m *meter) sample(dir *os.File, devices []media.Device) (Metrics, error) {
 	free, err := available(dir)
 	if err != nil {
 		return Metrics{}, err
 	}
 	sample := m.resources()
+	sample.Telemetry = engine.SampleDevices(devices)
 	sample.AvailableBytes = free
 	sample.ScratchRecovery = m.recovery
 	sample.RecoveredScratch = m.recovered
@@ -147,4 +154,26 @@ func cgroupValue(filename, key string) int64 {
 		return 0
 	}
 	return v
+}
+
+func (m Metrics) validTelemetry(devices []media.Device) bool {
+	if len(m.Telemetry) > len(devices) {
+		return false
+	}
+	seen := make(map[string]bool)
+	for _, s := range m.Telemetry {
+		if seen[s.ID] || !slices.ContainsFunc(devices, func(d media.Device) bool { return d.ID == s.ID }) {
+			return false
+		}
+		seen[s.ID] = true
+		for _, v := range []*float64{s.GPUPercent, s.VideoPercent} {
+			if v != nil && !(*v >= 0 && *v <= 100) {
+				return false
+			}
+		}
+		if s.MemoryBytes != nil && *s.MemoryBytes < 0 || s.MemoryLimitBytes != nil && (*s.MemoryLimitBytes <= 0 || s.MemoryBytes != nil && *s.MemoryBytes > *s.MemoryLimitBytes) {
+			return false
+		}
+	}
+	return true
 }

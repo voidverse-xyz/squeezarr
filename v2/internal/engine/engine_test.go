@@ -40,8 +40,11 @@ func TestPreflight(t *testing.T) {
 	if caps.LandlockABI < 3 || caps.FFprobeVersion == "" || caps.FFmpegVersion == "" {
 		t.Fatal("missing host evidence")
 	}
-	if !caps.ValidEncoders() || caps.HardwareStatus != "device_access_blocked" {
+	if !caps.ValidEncoders() || (os.Getenv("SQUEEZARR_TEST_AMD") == "1" && !caps.HasGPU()) {
 		t.Fatal("missing encoder policy")
+	}
+	if len(discover()) == 0 && caps.HardwareStatus != HardwareBlocked {
+		t.Fatal("GPU advertised without a render node")
 	}
 }
 
