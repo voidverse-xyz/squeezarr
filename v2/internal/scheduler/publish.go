@@ -19,7 +19,11 @@ import (
 )
 
 func (m *Monitor) publisher(r config.Root, p *store.PublicationSession) publication.Publisher {
-	return publication.Publisher{Root: r, Controlled: m.mode == config.Controlled, Save: p.Save, Reserved: p.Reserved}
+	return publication.Publisher{Root: r, Controlled: m.mode == config.Controlled, Save: p.Save, Reserved: p.Reserved,
+		OnLease: func(ctx context.Context, event publication.LeaseEvent) {
+			m.reportLease(ctx, p.Task, event)
+		},
+	}
 }
 
 func (m *Monitor) publish(ctx context.Context, t store.Task, root config.Root, plan media.Plan, before media.Facts, out remote.Output, rejection string) error {
@@ -160,6 +164,16 @@ func (m *Monitor) afterError(ctx context.Context, id string, cause error) error 
 		return err
 	}
 	if !p.Settled {
+		// A failed acquisition cannot have crossed the commit gate. Preserve
+		// the verified stage and defer repair instead of spending a second
+		// retry budget immediately or deleting evidence on exhaustion.
+		if p.Journal.OnSMB() && p.Journal.Phase == publication.Staged &&
+			(errors.Is(cause, publication.ErrLeaseExhausted) || errors.Is(cause, publication.ErrLeaseInterrupted)) {
+			if err := m.deferPublication(repair, p); err != nil {
+				return err
+			}
+			return storageFault{"publication_recovery"}
+		}
 		if err := m.reconcile(repair, p); err != nil {
 			// A large file can exhaust the independent repair budget. Persist
 			// the hold in a separate transaction even after that deadline.

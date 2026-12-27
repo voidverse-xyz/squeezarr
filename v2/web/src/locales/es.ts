@@ -353,6 +353,11 @@ export const es: Strings = {
         legacy_review: "Pendiente de revisión de la biblioteca importada.",
         legacy_unverified: "El archivo importado aún no se ha verificado.",
         legacy_rejected: "La versión anterior rechazó esta conversión.",
+        smb_lease_wait: "Esperando el bloqueo del archivo SMB",
+        smb_lease_recovered: "La operación SMB terminó tras esperar el bloqueo del archivo.",
+        smb_lease_exhausted:
+            "Se agotaron los reintentos de bloqueo SMB. Comprueba si hay procesos de escritura activos.",
+        smb_lease_stopped: "Se detuvo el reintento de bloqueo SMB. Revisa el trabajo y el almacenamiento.",
         backup_expired: "Se eliminó la copia al finalizar el periodo de conservación.",
         retention_active: "No se puede volver a encolar el archivo hasta que se elimine la copia de seguridad.",
         insufficient_space: "Se ha agotado el espacio o la cuota de almacenamiento. Comprueba el espacio disponible.",

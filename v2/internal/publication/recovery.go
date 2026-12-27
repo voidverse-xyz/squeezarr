@@ -27,11 +27,11 @@ func (p Publisher) Reconcile(ctx context.Context, j Journal) (Journal, error) {
 	if j.Phase == Clean || j.Phase == RolledBack {
 		return j, nil
 	}
-	d, err := p.lock(j)
-	if err != nil {
-		return j, err
-	}
-	defer d.close()
+	return p.withJournal(ctx, j, "reconcile", p.reconcile)
+}
+
+func (p Publisher) reconcile(ctx context.Context, d *directory, j Journal) (Journal, error) {
+	var err error
 	switch j.Phase {
 	case Committed, RemovingBackup:
 		err = p.resumeCleanup(ctx, d, &j)

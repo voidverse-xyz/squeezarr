@@ -3,8 +3,10 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"golang.org/x/sys/unix"
+	"squeezarr/v2/internal/publication"
 	"squeezarr/v2/internal/storage"
 	"squeezarr/v2/internal/store"
 )
@@ -24,9 +26,30 @@ func disconnected(err error) bool {
 }
 
 func (m *Monitor) holdPublication(ctx context.Context, p store.Publication, failure error) error {
+	// Reconciliation has already spent its budget. Keep admission fenced
+	// until restart without marking a known acquisition failure ambiguous.
+	if p.Journal.OnSMB() && errors.Is(failure, publication.ErrLeaseExhausted) {
+		if err := m.DB.DeferPublication(ctx, p); err != nil {
+			return err
+		}
+		if root, ok := m.root(p.Task.RootID); ok {
+			m.mu.Lock()
+			pending := m.interrupted[root.Group]
+			delete(pending, p.Journal.ID)
+			if len(pending) == 0 {
+				delete(m.interrupted, root.Group)
+			}
+			m.mu.Unlock()
+		}
+		return nil
+	}
 	if !p.Journal.OnSMB() || (!disconnected(failure) && !errors.Is(failure, store.ErrHeld)) {
 		return m.DB.RequireRecovery(ctx, p)
 	}
+	return m.deferPublication(ctx, p)
+}
+
+func (m *Monitor) deferPublication(ctx context.Context, p store.Publication) error {
 	root, ok := m.root(p.Task.RootID)
 	if !ok {
 		return store.ErrHeld
@@ -92,4 +115,20 @@ func (m *Monitor) resumeTransfers(ctx context.Context, group string) error {
 	m.mu.Unlock()
 	m.Wake()
 	return nil
+}
+
+func (m *Monitor) reportLease(ctx context.Context, t store.Task, event publication.LeaseEvent) {
+	level, code := slog.LevelInfo, "smb_lease_recovered"
+	switch {
+	case event.Delay > 0:
+		level, code = slog.LevelWarn, "smb_lease_wait"
+	case errors.Is(event.Err, publication.ErrLeaseExhausted):
+		level, code = slog.LevelError, "smb_lease_exhausted"
+	case event.Err != nil:
+		level, code = slog.LevelWarn, "smb_lease_stopped"
+	}
+	slog.Log(ctx, level, code, "operation", event.Operation, "job", t.ID, "attempt", event.Attempt, "delay", event.Delay)
+	if err := m.DB.RecordLease(ctx, t, level.String(), code); err != nil && ctx.Err() == nil {
+		slog.Warn("cannot record SMB lease activity")
+	}
 }

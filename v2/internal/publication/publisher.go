@@ -37,7 +37,7 @@ func (p Publisher) Prepare(ctx context.Context, req Request, encoded *os.File) (
 	if input.Identity == req.Identity {
 		return Journal{}, ErrInvalid
 	}
-	return p.prepare(ctx, req, newID(), input.Bytes, encoded)
+	return p.prepare(ctx, req, newID(), input.Bytes, encoded, nil)
 }
 
 // Adopt verifies an already delivered Home LAN render. Derive its name from
@@ -46,10 +46,16 @@ func (p Publisher) Adopt(ctx context.Context, req Request, lease string, size in
 	if lease == "" || req.Verified != nil {
 		return Journal{}, ErrInvalid
 	}
-	return p.prepare(ctx, req, storage.RenderID(lease), size, nil)
+	var j Journal
+	err := p.retryLease(ctx, "adopt", func(pin *directoryPin) error {
+		var err error
+		j, err = p.prepare(ctx, req, storage.RenderID(lease), size, nil, pin)
+		return err
+	})
+	return j, err
 }
 
-func (p Publisher) prepare(ctx context.Context, req Request, id string, size int64, encoded *os.File) (Journal, error) {
+func (p Publisher) prepare(ctx context.Context, req Request, id string, size int64, encoded *os.File, pin *directoryPin) (Journal, error) {
 	j := Journal{
 		ID: id, RootID: p.Root.ID, Source: req.Source, Mode: req.Plan.OutputMode,
 		Extension: req.Plan.Extension, Prefix: req.Plan.Prefix, Suffix: req.Plan.Suffix,
@@ -76,6 +82,11 @@ func (p Publisher) prepare(ctx context.Context, req Request, id string, size int
 		return j, err
 	}
 	defer d.close()
+	if pin != nil {
+		if err := pin.check(d); err != nil {
+			return j, err
+		}
+	}
 	if d.smb && encoded != nil && (req.Verified == nil || req.Verified.Digest != req.OutputDigest || req.Verified.Bytes != size) {
 		return j, ErrInvalid
 	}
@@ -97,11 +108,6 @@ func (p Publisher) prepare(ctx context.Context, req Request, id string, size int
 		return j, err
 	}
 	if encoded == nil {
-		if d.smb {
-			if err := waitForClose(ctx); err != nil {
-				return j, err
-			}
-		}
 		stage, err := d.selectFile(ctx, j.Stage, j.Output, true, false)
 		if err != nil {
 			return j, err
@@ -209,16 +215,15 @@ func (p Publisher) OpenStage(ctx context.Context, j Journal) (*os.File, error) {
 	if j.Phase != Staged {
 		return nil, ErrInvalid
 	}
-	d, err := p.lock(j)
-	if err != nil {
-		return nil, err
-	}
-	defer d.close()
-	output, err := d.selectFile(ctx, j.Stage, j.Output, true, false)
-	if err != nil {
-		return nil, err
-	}
-	return output.file, nil
+	var file *os.File
+	_, err := p.withJournal(ctx, j, "verify", func(ctx context.Context, d *directory, j Journal) (Journal, error) {
+		output, err := d.selectFile(ctx, j.Stage, j.Output, true, false)
+		if err == nil {
+			file = output.file
+		}
+		return j, err
+	})
+	return file, err
 }
 
 // Commit only accepts an already verified stage. If an error occurs, reload
@@ -227,11 +232,10 @@ func (p Publisher) Commit(ctx context.Context, j Journal) (Journal, error) {
 	if j.Phase != Staged {
 		return j, ErrInvalid
 	}
-	d, err := p.lock(j)
-	if err != nil {
-		return j, err
-	}
-	defer d.close()
+	return p.withJournal(ctx, j, "commit", p.commit)
+}
+
+func (p Publisher) commit(ctx context.Context, d *directory, j Journal) (Journal, error) {
 	overwrite := j.Mode == media.Overwrite
 	original, err := d.selectFile(ctx, j.Source, j.Original, overwrite, false)
 	if err != nil {
@@ -363,11 +367,10 @@ func (p Publisher) Expire(ctx context.Context, j Journal) (Journal, error) {
 	if !j.HasBackup() {
 		return j, ErrInvalid
 	}
-	d, err := p.lock(j)
-	if err != nil {
-		return j, err
-	}
-	defer d.close()
+	return p.withJournal(ctx, j, "expire", p.expire)
+}
+
+func (p Publisher) expire(ctx context.Context, d *directory, j Journal) (Journal, error) {
 	output, err := d.selectFile(ctx, j.Destination, j.Output, true, false)
 	if err != nil {
 		return j, err
@@ -409,12 +412,10 @@ func (p Publisher) Reverse(ctx context.Context, prior Journal) (Journal, error) 
 		Stage: prior.Backup, Reverses: prior.ID, Original: prior.Output, Output: prior.Original, Retention: Retain,
 	}
 	j.Backup = privateName(j.Source, j.ID, "backup")
-	d, err := p.lock(j)
-	if err != nil {
+	j, err := p.withJournal(ctx, j, "reverse", func(ctx context.Context, d *directory, j Journal) (Journal, error) {
+		err := p.prepareReversal(ctx, d, &j)
 		return j, err
-	}
-	err = p.prepareReversal(ctx, d, &j)
-	d.close()
+	})
 	if err != nil {
 		return j, err
 	}

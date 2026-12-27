@@ -1,19 +1,26 @@
 import { ArrowUpRight, CirclePlay } from "lucide-react";
 import { type Job, jobs } from "@/api/contracts";
 import { Badge, ReadError } from "@/components/ui";
+import type { Strings } from "@/locales/en";
 import { useLanguage } from "@/hooks/language";
 import { Link } from "@/hooks/navigation";
 import { useQuery } from "@/hooks/monitor";
 import { fileName, formatDuration, formatDate, formatBytes } from "@/lib/format";
 import { jobMetrics, jobProgress } from "@/lib/jobs";
 
+function jobStage(t: Strings, job: Job) {
+    if (job.reason === "smb_lease_wait") return t.errors.smb_lease_wait;
+    return job.stage && t.stages[job.stage];
+}
+
 export function JobStatus({ job }: { job: Job }) {
     const { t, locale } = useLanguage();
+    const stage = jobStage(t, job);
     const retry = job.dueAt > 0 && (job.status === "waiting" || job.status === "pending");
     return (
         <div className="job-status">
             <Badge status={job.status} />
-            {job.status === "running" && job.stage && <small>{t.stages[job.stage]}</small>}
+            {job.status === "running" && stage && <small>{stage}</small>}
             {retry && (
                 <small>
                     {t.retryAt} · {formatDate(job.dueAt, locale)}
@@ -70,7 +77,7 @@ export function ActiveJobs() {
                 const { speed, fps, eta, elapsed } = jobMetrics(job, locale);
                 const metrics = [
                     job.manual ? t.manualJob : t.jobs[job.kind],
-                    job.stage && t.stages[job.stage],
+                    jobStage(t, job),
                     job.workerId,
                     job.profileName || job.profileId,
                     elapsed,

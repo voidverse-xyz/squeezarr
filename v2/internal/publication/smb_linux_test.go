@@ -2,6 +2,7 @@ package publication
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -142,7 +143,30 @@ func TestSMBPublication(t *testing.T) {
 				if !errors.Is(err, interrupted) {
 					t.Fatal(err)
 				}
+				writer, err := os.OpenFile(f.path(j.Backup), os.O_WRONLY, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer writer.Close()
+				recovered := false
+				f.publisher.OnLease = func(_ context.Context, event LeaseEvent) {
+					if event.Operation != "reconcile" {
+						t.Fatal(event)
+					}
+					if event.Attempt == 1 {
+						if event.Delay != time.Second {
+							t.Fatal(event)
+						}
+						if err := writer.Close(); err != nil {
+							t.Fatal(err)
+						}
+					}
+					recovered = event.Err == nil
+				}
 				f.restart()
+				if !recovered {
+					t.Fatal("recovery did not retry the backup lease")
+				}
 				f.check(j.Source, originalData)
 			default:
 				if err != nil {

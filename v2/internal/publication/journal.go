@@ -62,6 +62,7 @@ var (
 // another process from renaming directory entries. Never infer this flag
 // from a successful probe or from filesystem permissions alone.
 type Publisher struct {
+	OnLease    func(context.Context, LeaseEvent)
 	Root       config.Root
 	Controlled bool
 	Save       func(context.Context, Journal) error

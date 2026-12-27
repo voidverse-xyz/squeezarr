@@ -258,12 +258,17 @@ func (d *directory) lease(file *os.File) error {
 			return err
 		}
 	}
-	return lease(file)
+	return readLease(file, d.smb)
 }
 
-func lease(file *os.File) error {
+func lease(file *os.File) error { return readLease(file, false) }
+
+func readLease(file *os.File, smb bool) error {
 	if _, err := unix.FcntlInt(file.Fd(), unix.F_SETLEASE, unix.F_RDLCK); err != nil {
 		if errors.Is(err, unix.EAGAIN) {
+			if smb {
+				return errSMBLease
+			}
 			return ErrBusy
 		}
 		return fmt.Errorf("%w: %w", ErrLease, err)

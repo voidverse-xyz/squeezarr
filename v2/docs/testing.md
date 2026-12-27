@@ -87,3 +87,12 @@ docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
 ```
 
 The checks cover actual FFmpeg transfers, corrupted output, changed sources, interrupted uploads, replacement and rollback. The reconnect case hides only the test marker and simulates a failed acknowledgment. It does not disconnect the host or power-cycle a NAS. Rehearse real network failures separately on disposable infrastructure.
+
+### SMB lease regression
+
+The normal race suite uses a virtual clock for backoff, cancellation and exhaustion. It also checks local writer exclusion, changed source and stage, missing enrollment, independent roots and permanent errors. The optional SMB command above adds two real contention cases.
+
+- `TestSMBHomeLANLease` simulates the render handoff using a synthetic FFmpeg encode. A write descriptor on the original forces contention during automatic replacement. Check for the waiting reason without a storage epoch change, successful replacement after release and byte-identical retained rollback. The persistent case holds the writer through all five attempts, checks both files, models exhausted reconciliation and exercises restart admission.
+- `TestSMBPublication/interrupted` interrupts an overwrite after moving the original, then holds its backup open for writing during reconciliation. Recovery must retry and restore the exact source.
+
+For two-host acceptance, isolate an empty test directory on each share and use a fresh local catalog with matching monitor and worker images. Keep production libraries and configuration outside the test mounts. Use controlled replacement, positive retention and zero monitor encode slots. Record the source SHA-256, stream details, frame count and audio packet hashes. Run an uncontended job and a job with a temporary writer on the synthetic original after render delivery. Release the writer during backoff. Verify a single replacement, expected HEVC depth, unchanged frame count and audio, then pause the test queue and roll back. Compare the restored SHA-256 to the original. Repeat on each share and check for unexpected holds, private files and duplicate results.

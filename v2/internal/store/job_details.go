@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 )
 
 // The sort key has three components. Overwrites come after all adjacent
@@ -101,4 +102,20 @@ func (s *Store) Stage(ctx context.Context, t Task, stage string) error {
 		return ErrStale
 	}
 	return s.notify(err)
+}
+
+// Reconciliation may belong to a finished or superseded attempt. Record
+// its activity, but only change the display reason of the running owner.
+func (s *Store) RecordLease(ctx context.Context, t Task, level, code string) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		reason := ""
+		if code == "smb_lease_wait" {
+			reason = code
+		}
+		if _, err := tx.Exec(`UPDATE jobs SET reason=? WHERE id=? AND lease=? AND status='running'
+            AND reason IN ('','smb_lease_wait')`, reason, t.ID, t.Lease); err != nil {
+			return err
+		}
+		return s.event(tx, strings.ToLower(level), code, t.RootID, t.FileID)
+	})
 }
